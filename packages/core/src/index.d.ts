@@ -162,7 +162,50 @@ export interface InstrumentOptions {
   toolIntegrity?: {
     /** @default false */
     enabled?: boolean;
-    pins?: Record<string, string>;
+    /**
+     * Tool name -> `"sha256:<64 hex>"` (legacy) or `{ hash, pinnedAt?, note? }` (ADR 035). `pinnedAt` is ISO-8601;
+     * with it, `pin_mismatch` events carry `mcp.tool.pin_age_ms`.
+     */
+    pins?: Record<string, string | { hash: string; pinnedAt?: string; note?: string }>;
+    /**
+     * ADR 035: path of a versioned pins file (`{ "version": 1, "pins": { ... } }`, see docs/security/pins-format.md),
+     * read once at startup. Entries in `pins` win over the file. A bad file is ignored with one `diag.warn`.
+     */
+    pinsFile?: string;
+  };
+
+  /**
+   * ADR 036 (0.19.0), opt-in: add `mcp.caller.id_hash` (lowercase hex SHA-256 of `salt + ":" + subject`) to
+   * `mcp.audit.sensitive_call` events. The subject is the JWT `sub` of `authInfo.token` (decoded, not verified) or
+   * `authInfo.extra.sub` (`source: 'jwt-sub'`, default), `authInfo.clientId` (`'client-id'`), or whatever your
+   * function returns for the handler's `extra` argument. The token, the raw subject and other claims are never
+   * recorded. Enabling without a non-empty `salt` is refused with one warning.
+   */
+  callerIdentity?: {
+    /** @default false */
+    enabled?: boolean;
+    salt?: string;
+    source?: 'jwt-sub' | 'client-id' | ((extra: unknown) => unknown);
+  };
+
+  /**
+   * ADR 037 (0.19.0), opt-in and report-only: detect PII types (`email`, `phone`, `card_number` with a Luhn check)
+   * and `suspicious_pattern` (instruction-like phrases) in tool result text and, at `tools/list` time, in tool
+   * descriptions. Result spans get `mcp.tool.content.{detected,types,count,scan_truncated}`; a flagged definition
+   * gets one `mcp.tool.description.flagged` event on the `tools/list` span. Types and counts only, never the
+   * matched text. Never blocks. `suspicious_pattern` is a signal, not a verdict.
+   */
+  contentDetection?: {
+    /** @default false */
+    enabled?: boolean;
+    /** @default true */
+    pii?: boolean;
+    /** @default true */
+    suspiciousInstructions?: boolean;
+    /** Also scan tool descriptions at tools/list time. @default true */
+    descriptions?: boolean;
+    /** @default 65536 */
+    maxScanBytes?: number;
   };
 
   /**
@@ -688,3 +731,9 @@ export type FreshnessVerdict = 'fresh' | 'stale' | 'unknown';
  * (cyclic, BigInt, not an object).
  */
 export function computeToolDefinitionHash(definition: unknown): string | null;
+
+/**
+ * ADR 036: the value `mcp.caller.id_hash` takes for a subject: lowercase hex SHA-256 of `salt + ":" + subject`
+ * (UTF-8). Use it to look up a known user's hash in your telemetry.
+ */
+export function hashCallerId(salt: string, subject: string): string;

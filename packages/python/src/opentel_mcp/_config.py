@@ -7,6 +7,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from ._caller import CallerIdentityConfig, resolve_caller_identity_config
+from ._content import ContentDetectionConfig, resolve_content_detection_config
 from ._integrity import ToolIntegrityConfig, resolve_tool_integrity_config
 from ._leak import SecretLeakConfig, resolve_secret_leak_config
 from ._recording import ErrorRecordingConfig, resolve_error_recording_config
@@ -46,6 +48,8 @@ class Options:
     sensitive: SensitiveToolMatcher | None = None
     secret_leak: SecretLeakConfig = field(default_factory=SecretLeakConfig)
     tool_integrity: ToolIntegrityConfig = field(default_factory=ToolIntegrityConfig)
+    caller_identity: CallerIdentityConfig = field(default_factory=CallerIdentityConfig)
+    content_detection: ContentDetectionConfig = field(default_factory=ContentDetectionConfig)
 
 
 def _bool(name: str, value: Any, default: bool) -> bool:
@@ -102,6 +106,8 @@ def resolve_options(
     sensitive_tools: Any = None,
     secret_leak_detection: Any = None,
     tool_integrity: Any = None,
+    caller_identity: Any = None,
+    content_detection: Any = None,
     **unknown: Any,
 ) -> Options:
     """Raises ``ValueError`` only for ``setup_sdk=True`` without ``service_name`` (startup, never per request)."""
@@ -153,4 +159,6 @@ def resolve_options(
         sensitive=compile_sensitive_tools(sensitive_tools, _warn_once),
         secret_leak=resolve_secret_leak_config(secret_leak_detection, _warn_once),
         tool_integrity=resolve_tool_integrity_config(tool_integrity, _warn_once),
+        caller_identity=resolve_caller_identity_config(caller_identity, _warn_once),
+        content_detection=resolve_content_detection_config(content_detection, _warn_once),
     )

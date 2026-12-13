@@ -111,6 +111,14 @@ def scan_result_for_secrets(result: Any, max_scan: int) -> ScanResult | None:
 
     ``None`` when the result has no scannable ``content`` or could not be read.
     """
+    return scan_result_with(detect_secret_types_u16, result, max_scan)
+
+
+def scan_result_with(
+    detect: Callable[[str], tuple[Any, int]], result: Any, max_scan: int
+) -> ScanResult | None:
+    """The windowed scan shared by secret leak (ADR 030) and content detection (ADR 037): ``detect`` runs over each
+    4096-unit window (``detect`` gets a UTF-16 view and returns ``(types, count)``). Never raises."""
     try:
         content = _content_items(result)
         if content is None:
@@ -137,7 +145,7 @@ def scan_result_for_secrets(result: Any, max_scan: int) -> ScanResult | None:
                 take = units
             remaining -= len(take)
             for start in range(0, len(take), c.SCAN_CHUNK_SIZE):
-                found_types, found = detect_secret_types_u16(
+                found_types, found = detect(
                     take[start : min(len(take), start + c.SCAN_CHUNK_SIZE + c.SCAN_CHUNK_OVERLAP)]
                 )
                 types.update(found_types)

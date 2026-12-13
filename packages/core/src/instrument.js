@@ -11,7 +11,10 @@ import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-ho
 import { CompositePropagator, W3CTraceContextPropagator, W3CBaggagePropagator, getNumberFromEnv } from '@opentelemetry/core';
 import { MeterProvider, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
-import { resourceFromAttributes } from '@opentelemetry/resources';
+import { resourceFromAttributes, defaultResource, detectResources, envDetector, serviceInstanceIdDetector } from '@opentelemetry/resources';
+import { integrityFailureKind } from './tool-integrity/failure-kind.js';
+import { isAuthShaped, isAuthFailure } from './fingerprint/classify/auth.js';
+import { resolveIdentityAttributes } from './tool-integrity/identity.js';
 import { resolveOptions } from './config.js';
 import { StderrSpanExporter } from './exporters/stderr.js';
 import { StderrMetricExporter } from './exporters/stderr-metrics.js';
@@ -37,9 +40,13 @@ import { InstanceRegistry } from './registry/instance-registry.js';
 import { registerFlushOnExit } from './flush-on-exit.js';
 import { applyUnactionableAttributes } from './unactionable.js';
 import { applyStaleness, createStalenessState } from './staleness.js';
+import { createDescriptionScanner, applyContentDetection } from './content-detection.js';
+import { callerAttributes } from './caller-identity.js';
 import { markSensitive, recordSensitiveAudit } from './sensitive-tools.js';
 import { applySecretLeak } from './secret-leak.js';
 import { ToolIntegrityTracker } from './tool-integrity/tracker.js';
+import { ATTR_MCP_TOOL_NAME_HASH } from './tool-integrity/attributes.js';
+import { createToolNameRegistry } from './tool-name.js';
 import { createToolIntegrityEmitter, formatPinsSnippet } from './tool-integrity/emitter.js';
 import {
   ATTR_MCP_METHOD_NAME,
@@ -432,7 +439,8 @@ export function instrumentMcpServer(input, options) {
   // already registered (skipped with one diag.warn, never a throw).
   const coveredMethods = resolveCoveredMethods(server, resolved);
 
-  const tracer = setupTracer(server, resolved);
+  const ownedResource = {};
+  const tracer = setupTracer(server, resolved, ownedResource);
   const metricsRecorder = resolved.enableMetrics ? setupMeter(PACKAGE_VERSION) : null;
   // One tracker per instrumented server, not per call — session/tool cost
   // must accumulate across the server's whole lifetime (see
@@ -602,18 +610,23 @@ export function instrumentMcpServer(input, options) {
         tracker: getOrCreateTracker(
           resolved.instanceKey,
           'tool-integrity',
-          () => new ToolIntegrityTracker(resolved.toolIntegrity.pins),
+          () => new ToolIntegrityTracker(resolved.toolIntegrity.pins, { pinMeta: resolved.toolIntegrity.pinMeta }),
         ),
-        emitter: createToolIntegrityEmitter(PACKAGE_VERSION, resolved.enableMetrics),
+        emitter: createToolIntegrityEmitter(PACKAGE_VERSION, resolved.enableMetrics, resolveIdentityAttributes(ownedResource.attributes)),
         // Dev mode only: print the current hashes once, as a copy-pasteable pins snippet.
         printPins: resolved.setupNodeSdk,
       }
     : null;
+  // ADR 037: description scanning rides on the same tools/list wrap (own guard inside the wrapper).
+  const descriptionScanner =
+    resolved.contentDetection.enabled && resolved.contentDetection.descriptions
+      ? { scanner: createDescriptionScanner(resolved.contentDetection), identity: resolveIdentityAttributes(ownedResource.attributes) }
+      : null;
   server.getToolIntegrityHashes = () => (toolIntegrity ? toolIntegrity.tracker.getHashes() : {});
   if (outer) outer.getToolIntegrityHashes = server.getToolIntegrityHashes;
 
   // v0.18.0 (ADRs 030, 032): resolved once; all off unless configured.
-  const securityOptions = { sensitive: resolved.sensitiveTools, secretLeak: resolved.secretLeakDetection };
+  const securityOptions = { toolNames: createToolNameRegistry(), sensitive: resolved.sensitiveTools, secretLeak: resolved.secretLeakDetection, toolIntegrity, callerIdentity: resolved.callerIdentity, contentDetection: resolved.contentDetection };
 
   const originalSetRequestHandler = server.setRequestHandler.bind(server);
   // ADR 015 Phase 2: the two SDKs dispatch spec methods differently (ADR
@@ -629,6 +642,7 @@ export function instrumentMcpServer(input, options) {
   if (kind === 'v1') {
     const v1 = getV1Sdk();
     server.setRequestHandler = (schema, handler) => {
+      if (schema === v1.ListToolsRequestSchema) handler = observeListedNames(handler, securityOptions.toolNames);
       if (schema === v1.CallToolRequestSchema) {
         handler = wrapToolCallHandler(
           handler,
@@ -653,7 +667,7 @@ export function instrumentMcpServer(input, options) {
           stalenessState,
           securityOptions,
         );
-      } else if (schema === v1.ListToolsRequestSchema && (schemaDriftDetector || toolIntegrity)) {
+      } else if (schema === v1.ListToolsRequestSchema && (schemaDriftDetector || toolIntegrity || descriptionScanner)) {
         handler = wrapToolsListHandler(
           handler,
           tracer,
@@ -664,6 +678,7 @@ export function instrumentMcpServer(input, options) {
           resolved.errorRecording,
           errorRecordingState,
           toolIntegrity,
+          descriptionScanner,
         );
       } else if (coveredMethods.size > 0) {
         const method = v1CoveredMethodForSchema(v1, schema);
@@ -693,6 +708,7 @@ export function instrumentMcpServer(input, options) {
     // registration" — the latter is passed through completely unchanged,
     // never inspected.
     server.setRequestHandler = (method, handlerOrSchemas, maybeHandler) => {
+      if (maybeHandler === undefined && method === TOOLS_LIST_METHOD) handlerOrSchemas = observeListedNames(handlerOrSchemas, securityOptions.toolNames);
       if (maybeHandler === undefined && method === TOOLS_CALL_METHOD) {
         handlerOrSchemas = wrapToolCallHandler(
           handlerOrSchemas,
@@ -717,7 +733,7 @@ export function instrumentMcpServer(input, options) {
           stalenessState,
           securityOptions,
         );
-      } else if (maybeHandler === undefined && method === TOOLS_LIST_METHOD && (schemaDriftDetector || toolIntegrity)) {
+      } else if (maybeHandler === undefined && method === TOOLS_LIST_METHOD && (schemaDriftDetector || toolIntegrity || descriptionScanner)) {
         handlerOrSchemas = wrapToolsListHandler(
           handlerOrSchemas,
           tracer,
@@ -728,6 +744,7 @@ export function instrumentMcpServer(input, options) {
           resolved.errorRecording,
           errorRecordingState,
           toolIntegrity,
+          descriptionScanner,
         );
       }
       if (maybeHandler === undefined && coveredMethods.has(method)) {
@@ -953,7 +970,7 @@ function assertInstrumentFirst(server, resolved) {
   }
   try {
     server.assertCanSetRequestHandler(TOOLS_CALL_METHOD);
-    if (resolved.schemaDrift.enabled || resolved.toolIntegrity.enabled) {
+    if (resolved.schemaDrift.enabled || resolved.toolIntegrity.enabled || (resolved.contentDetection.enabled && resolved.contentDetection.descriptions)) {
       server.assertCanSetRequestHandler(TOOLS_LIST_METHOD);
     }
   } catch {
@@ -1011,7 +1028,7 @@ function batchProcessorConfigFromEnv() {
  * @param {Required<import('./config.js').InstrumentOptions>} resolved
  * @returns {import('@opentelemetry/api').Tracer}
  */
-function setupTracer(server, resolved) {
+function setupTracer(server, resolved, ownedResource = {}) {
   if (resolved.setupNodeSdk) {
     // StderrSpanExporter, not ConsoleSpanExporter — stdio-transport MCP
     // servers write JSON-RPC to stdout, so diagnostic span output must go
@@ -1034,7 +1051,14 @@ function setupTracer(server, resolved) {
     // MeterProvider further down, so service.name (and the pricing
     // resource attribute) can never drift between the two signals in dev
     // mode — one Resource construction, not two independently-built ones.
-    const resource = resourceFromAttributes({ 'service.name': resolved.serviceName, ...pricingResourceAttributes });
+    // ADR 035: the SDK's own default + environment detectors come first, so OTEL_RESOURCE_ATTRIBUTES (service.version,
+    // service.instance.id, ...) and OTEL_SERVICE_NAME are respected, and a generated service.instance.id exists.
+    // The explicit serviceName option and the pricing attribute are merged last and win. Host/process/os detectors
+    // are deliberately not used: they would export host names and command lines this library never needed.
+    const resource = defaultResource()
+      .merge(detectResources({ detectors: [envDetector, serviceInstanceIdDetector] }))
+      .merge(resourceFromAttributes({ 'service.name': resolved.serviceName, ...pricingResourceAttributes }));
+    ownedResource.attributes = resource.attributes;
 
     // @opentelemetry/sdk-trace-node (deprecated) bundled a NodeTracerProvider
     // whose register() also installed the global async context manager and
@@ -2061,6 +2085,20 @@ function recordThrownException(span, err, errorRecordingConfig, errorRecordingSt
  * @param {{ sensitive: import('./sensitive-tools.js').SensitiveToolMatcher | null, secretLeak: import('./secret-leak.js').SecretLeakConfig }} securityOptions - v0.18.0
  *   security observability (ADRs 030, 032): resolved, opt-in features; every member is null/off by default.
  */
+/**
+ * ADR 038: the HTTP request headers of a tools/call, when the transport exposes them (v1 `extra.requestInfo.headers`;
+ * a v2 `ctx.http.req.headers` is read best-effort). Only `traceparent`/`tracestate` are ever looked at.
+ *
+ * @param {any} extra
+ */
+function httpHeadersOf(extra) {
+  try {
+    return extra?.requestInfo?.headers ?? extra?.http?.req?.headers;
+  } catch {
+    return undefined;
+  }
+}
+
 function wrapToolCallHandler(
   handler,
   tracer,
@@ -2085,7 +2123,10 @@ function wrapToolCallHandler(
   securityOptions,
 ) {
   return (request, extra) => {
-    const toolName = request?.params?.name;
+    // ADR 039: the client-sent name is untrusted unless the server listed it; unknown names collapse to a placeholder.
+    const rawToolName = request?.params?.name;
+    const nameIdentity = securityOptions.toolNames.resolve(rawToolName);
+    const toolName = nameIdentity.name;
     const spanName = toolName ? `${TOOLS_CALL_METHOD} ${toolName}` : TOOLS_CALL_METHOD;
     // ADR 017 (docs/adr/017-trace-context-propagation.md): request.params._meta
     // is the same shape on both SDKs (unlike sessionId/requestId below, no
@@ -2093,7 +2134,7 @@ function wrapToolCallHandler(
     // schemas). Absent/malformed _meta resolves to context.active()
     // unchanged, making this call byte-identical to the pre-v0.11.0
     // 3-arg startActiveSpan() call it replaces.
-    const parentContext = extractTraceContext(request?.params?._meta);
+    const parentContext = extractTraceContext(request?.params?._meta, undefined, httpHeadersOf(extra));
 
     return tracer.startActiveSpan(spanName, { kind: SpanKind.SERVER }, parentContext, async (span) => {
       const argumentCount = Object.keys(request?.params?.arguments ?? {}).length;
@@ -2127,13 +2168,19 @@ function wrapToolCallHandler(
 
       span.setAttribute(ATTR_MCP_METHOD_NAME, TOOLS_CALL_METHOD);
       span.setAttribute(ATTR_GEN_AI_OPERATION_NAME, GEN_AI_OPERATION_NAME_EXECUTE_TOOL);
-      span.setAttribute(ATTR_GEN_AI_TOOL_NAME, toolName);
+      span.setAttribute(ATTR_GEN_AI_TOOL_NAME, nameIdentity.known ? toolName : nameIdentity.attrName);
+      if (!nameIdentity.known) span.setAttribute(ATTR_MCP_TOOL_NAME_HASH, nameIdentity.nameHash);
       span.setAttribute(ATTR_MCP_TOOL_ARGUMENT_COUNT, argumentCount);
-      const isSensitive = securityOptions.sensitive !== null && securityOptions.sensitive.matches(toolName);
+      const isSensitive = securityOptions.sensitive !== null && securityOptions.sensitive.matches(rawToolName);
       if (isSensitive) markSensitive(span);
+      const callerAttrs = isSensitive ? callerAttributes(securityOptions.callerIdentity, extra) : undefined;
       if (requestId !== undefined && requestId !== null) {
         span.setAttribute(ATTR_JSONRPC_REQUEST_ID, String(requestId));
       }
+      // ADR 035: call-time integrity evidence, read from the hashes tools/list already cached (never hashes here).
+      const integrity = securityOptions.toolIntegrity ?? null;
+      const integrityView = integrity ? integrity.tracker.lookup(rawToolName) : null;
+      if (integrity) integrity.emitter.annotateCall(span, nameIdentity.known ? toolName : nameIdentity.attrName, integrityView, nameIdentity.nameHash);
 
       metricsRecorder?.recordCall(toolName);
       const startTime = performance.now();
@@ -2151,6 +2198,7 @@ function wrapToolCallHandler(
           applyUnactionableAttributes(span, result, unactionableErrorsConfig);
           // ADR 030: opt-in; boolean/types/count only, and it never changes the status set just above.
           if (securityOptions.secretLeak.enabled) applySecretLeak(span, metricsRecorder, toolName, result, securityOptions.secretLeak);
+          applyContentDetection(span, result, securityOptions.contentDetection);
 
           let failureCategory = '';
           let failure = null;
@@ -2183,6 +2231,7 @@ function wrapToolCallHandler(
               span.setAttribute(ATTRIBUTE_KEYS.VALIDATION_PATHS, validationPaths);
             }
           }
+          applyIntegrityOutcome(integrity, span, rawToolName, integrityView, true, failureCategory, channel, { message: failure?.inputs?.normalizedMessage });
           const usage = applyCostAttribution(
             span,
             metricsRecorder,
@@ -2213,7 +2262,7 @@ function wrapToolCallHandler(
             );
           }
           metricsRecorder?.recordSilentFailure(toolName, failureCategory);
-          if (failureCategory === AUTH_FAILURE_CATEGORY) metricsRecorder?.recordAuthFailure(toolName);
+          if (fingerprintingEnabled && isAuthFailure(failureCategory, { message: failure?.inputs?.normalizedMessage })) metricsRecorder?.recordAuthFailure(toolName);
           metricsRecorder?.recordDuration(
             toolName,
             performance.now() - startTime,
@@ -2221,20 +2270,22 @@ function wrapToolCallHandler(
             failureCategory,
           );
           if (isSensitive) {
-            recordSensitiveAudit(span, toolName, MCP_TOOL_OUTCOME_SILENT_FAILURE, performance.now() - startTime, failureCategory);
+            recordSensitiveAudit(span, toolName, MCP_TOOL_OUTCOME_SILENT_FAILURE, performance.now() - startTime, failureCategory, callerAttrs);
           }
         } else {
           span.setStatus({ code: SpanStatusCode.OK });
+          applyIntegrityOutcome(integrity, span, rawToolName, integrityView, false, '', undefined, undefined);
           // ADR 027: freshness verdict from the tool's own _meta. Success
           // branch only, and it never touches status: stale is not an error.
           applyStaleness(span, metricsRecorder, toolName, result, stalenessConfig, stalenessState);
           if (securityOptions.secretLeak.enabled) applySecretLeak(span, metricsRecorder, toolName, result, securityOptions.secretLeak);
+          applyContentDetection(span, result, securityOptions.contentDetection);
           applyCostAttribution(span, metricsRecorder, toolName, sessionId, result, costTracking, budgetTracker, costAttributionState);
           if (thrashSessionId !== null) {
             applyThrashSuccessClear(thrashConfig, thrashDetector, thrashSessionId, toolName);
           }
           metricsRecorder?.recordDuration(toolName, performance.now() - startTime, MCP_TOOL_OUTCOME_SUCCESS);
-          if (isSensitive) recordSensitiveAudit(span, toolName, MCP_TOOL_OUTCOME_SUCCESS, performance.now() - startTime);
+          if (isSensitive) recordSensitiveAudit(span, toolName, MCP_TOOL_OUTCOME_SUCCESS, performance.now() - startTime, undefined, callerAttrs);
         }
         return result;
       } catch (err) {
@@ -2274,6 +2325,7 @@ function wrapToolCallHandler(
             span.setAttribute(ATTRIBUTE_KEYS.VALIDATION_PATHS, validationPaths);
           }
         }
+        applyIntegrityOutcome(integrity, span, rawToolName, integrityView, true, failureCategory, channel, err);
         // ADR 007, Phase 3: this is the only place a genuine protocol-error
         // failure can reach thrash detection (the isError branch above is
         // always 'execution'). 'protocol.output' is deliberately excluded
@@ -2296,14 +2348,54 @@ function wrapToolCallHandler(
           );
         }
         metricsRecorder?.recordError(toolName, errorType, failureCategory);
-        if (failureCategory === AUTH_FAILURE_CATEGORY) metricsRecorder?.recordAuthFailure(toolName);
+        if (fingerprintingEnabled && isAuthFailure(failureCategory, err)) metricsRecorder?.recordAuthFailure(toolName);
         metricsRecorder?.recordDuration(toolName, performance.now() - startTime, MCP_TOOL_OUTCOME_ERROR, failureCategory);
-        if (isSensitive) recordSensitiveAudit(span, toolName, MCP_TOOL_OUTCOME_ERROR, performance.now() - startTime, failureCategory);
+        if (isSensitive) recordSensitiveAudit(span, toolName, MCP_TOOL_OUTCOME_ERROR, performance.now() - startTime, failureCategory, callerAttrs);
         throw err;
       } finally {
         span.end();
       }
     });
+  };
+}
+
+/**
+ * ADR 035: after a tools/call finishes, join the failure to the integrity evidence and, for the first call after a
+ * definition change or pin mismatch, decide whether it looks like a rug pull. Own guard; never throws.
+ *
+ * @param {{ tracker: ToolIntegrityTracker, emitter: ReturnType<typeof createToolIntegrityEmitter> } | null} integrity
+ * @param {import('@opentelemetry/api').Span} span
+ * @param {string} toolName
+ * @param {ReturnType<ToolIntegrityTracker['lookup']>} view
+ * @param {boolean} failed
+ * @param {string} category - failure category ('' when fingerprinting is off).
+ * @param {string | undefined} channel
+ * @param {unknown} errLike - the thrown error, or `{ message }` for an isError result.
+ */
+function applyIntegrityOutcome(integrity, span, toolName, view, failed, category, channel, errLike) {
+  if (!integrity) return;
+  try {
+    if (failed) integrity.emitter.recordCallError(span, toolName, view);
+    const kind = failed ? integrityFailureKind(category, channel, isAuthShaped(errLike)) : null;
+    const finding = integrity.tracker.consumeCall(toolName, kind);
+    if (finding) integrity.emitter.recordRugPull(span, finding);
+  } catch {
+    // never throw into the tool-call path
+  }
+}
+
+/**
+ * ADR 039: records the names a tools/list response contains so tools/call can tell listed names from untrusted ones.
+ * Always installed (independent of every opt-in feature); adds no span and never alters the response or throws.
+ *
+ * @param {Function} handler
+ * @param {ReturnType<typeof createToolNameRegistry>} registry
+ */
+function observeListedNames(handler, registry) {
+  return async (request, extra) => {
+    const result = await handler(request, extra);
+    registry.observeListing(result?.tools);
+    return result;
   };
 }
 
@@ -2360,6 +2452,7 @@ function wrapToolsListHandler(
   errorRecordingConfig,
   errorRecordingState,
   toolIntegrity,
+  descriptionScanner,
 ) {
   return (request, extra) => {
     return tracer.startActiveSpan(TOOLS_LIST_METHOD, { kind: SpanKind.SERVER }, async (span) => {
@@ -2402,6 +2495,8 @@ function wrapToolsListHandler(
             diag.debug('opentel-mcp: tool integrity check failed, skipping mcp.tool.integrity.* telemetry for this tools/list call', err);
           }
         }
+
+        if (descriptionScanner) descriptionScanner.scanner.scan(result?.tools, span, descriptionScanner.identity);
 
         span.setStatus({ code: SpanStatusCode.OK });
         return result;

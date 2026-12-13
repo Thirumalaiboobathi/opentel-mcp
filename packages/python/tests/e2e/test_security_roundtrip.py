@@ -85,6 +85,10 @@ def test_all_four_signals_reach_the_dashboard(ui: Ui) -> None:
     (list_span,) = list_spans_with_events(spans)
     (mismatch,) = events_of(list_span, "mcp.tool.integrity.pin_mismatch")
     expected_definition = {"name": "ok", "description": "ok", "inputSchema": harness.INPUT_SCHEMA}
+    instance_id = mismatch.pop(
+        "service.instance.id"
+    )  # ADR 035: dev mode generates one; it rides on the event
+    assert isinstance(instance_id, str) and instance_id
     assert mismatch == {
         "gen_ai.tool.name": "ok",
         "mcp.tool.integrity.expected_hash": WRONG_PIN,

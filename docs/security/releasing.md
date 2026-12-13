@@ -28,7 +28,7 @@ versions, since trusted-publishing requirements change over time.
 - **Which versions have provenance:** only releases published through this workflow, starting with `opentel-mcp`
   0.18.1, `opentel-mcp-ui` 0.4.1 and PyPI `opentel-mcp` 0.2.0 (the first PyPI release made by the workflow). `opentel-mcp` 0.17.0 and 0.18.0, `opentel-mcp-ui` 0.3.0 and 0.4.0, and PyPI
   `opentel-mcp` 0.1.0 were published manually and are **not signed or attested**: they have no npm provenance, no
-  PEP 740 attestation, no GitHub attestation and no attached SBOM.
+  PEP 740 attestation, no GitHub attestation and no attached SBOM. The same holds for the 0.19 line (`opentel-mcp` 0.19.0, `opentel-mcp-ui` 0.5.0, PyPI `opentel-mcp` 0.3.0), which is published manually.
 
 ## One-time setup
 

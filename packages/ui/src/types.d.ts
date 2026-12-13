@@ -97,5 +97,5 @@ export interface SerializedSpanEvent {
   name: string;
   /** Epoch milliseconds of the event, when the sender supplied it. */
   timeMs?: number;
-  attributes: Record<string, string | number | boolean>;
+  attributes: Record<string, string | number | boolean | string[]>;
 }

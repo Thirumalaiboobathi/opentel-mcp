@@ -15,6 +15,8 @@ import { resolveUnactionableErrorsConfig } from './unactionable.js';
 import { resolveStalenessConfig } from './staleness.js';
 import { compileSensitiveTools } from './sensitive-tools.js';
 import { resolveSecretLeakConfig } from './secret-leak.js';
+import { resolveCallerIdentityConfig } from './caller-identity.js';
+import { resolveContentDetectionConfig } from './content-detection.js';
 import { resolveToolIntegrityConfig } from './tool-integrity/config.js';
 
 /**
@@ -122,7 +124,11 @@ import { resolveToolIntegrityConfig } from './tool-integrity/config.js';
  *   (default 10) characters of text with no image/audio/resource item. `{ enabled: true, minTextLength: 10 }`
  *   by default; independent of `fingerprinting`. Span-only: never a metric label. Also settable via
  *   `OTEL_MCP_UNACTIONABLE_ERRORS_ENABLED` / `OTEL_MCP_UNACTIONABLE_ERRORS_MIN_TEXT_LENGTH` (lower precedence).
- * @property {{ enabled?: boolean, pins?: Record<string, string> }} [toolIntegrity] - ADR 029
+ * @property {{ enabled?: boolean, salt?: string, source?: 'jwt-sub' | 'client-id' | ((extra: unknown) => unknown) }} [callerIdentity] - ADR 036,
+ *   opt-in: `mcp.caller.id_hash` (salted SHA-256) on `mcp.audit.sensitive_call` events. Refuses to enable without a salt.
+ * @property {{ enabled?: boolean, pii?: boolean, suspiciousInstructions?: boolean, descriptions?: boolean, maxScanBytes?: number }} [contentDetection] - ADR 037,
+ *   opt-in, report-only: PII types and `suspicious_pattern` in tool outputs and descriptions. Types and counts only.
+ * @property {{ enabled?: boolean, pins?: Record<string, string | { hash: string, pinnedAt?: string, note?: string }>, pinsFile?: string }} [toolIntegrity] - ADR 029, 035
  *   (docs/adr/029-tool-definition-integrity.md), opt-in (`enabled: false` by default): hash each tool definition (name,
  *   title, description, inputSchema, outputSchema, annotations) seen in `tools/list` and report changes since first
  *   seen (`mcp.tool.integrity.changed`), added/removed tools, and mismatches with `pins` (tool name -> `sha256:<hex>`,
@@ -379,5 +385,7 @@ export function resolveOptions(options) {
     sensitiveTools: compileSensitiveTools(opts.sensitiveTools),
     secretLeakDetection: resolveSecretLeakConfig(opts.secretLeakDetection),
     toolIntegrity: resolveToolIntegrityConfig(opts.toolIntegrity),
+    callerIdentity: resolveCallerIdentityConfig(opts.callerIdentity),
+    contentDetection: resolveContentDetectionConfig(opts.contentDetection),
   };
 }

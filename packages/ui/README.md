@@ -28,6 +28,10 @@ MCP server required. The panels:
 - **Observation matrix** — SUCCESS/FAILURE rows × visible-to-OTel/missed-by-OTel
   columns. The "missed" + "failure" cell is the whole point: calls a
   plain OTel setup would show as green.
+- **Security panel, v0.19** (opentel-mcp 0.19.0+): the suspected rug-pull event at the top, calls by pin status,
+  definition hashes grouped by replica (`service.instance.id`, so "3 agree, 1 differs" is visible), pin age on
+  mismatches, salted caller-hash prefixes on sensitive calls, and PII / `suspicious_pattern` types and counts (never
+  matched text). Read-only, like the rest of the dashboard.
 - **Tool health** — an A–F grade per tool from silent-failure rate, error
   rate, thrash episodes, p95 latency and, for tools that report freshness
   (opentel-mcp 0.17.0+), stale-data rate. The grade is the worst of them

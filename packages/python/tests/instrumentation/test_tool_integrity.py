@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import ast
+import json
 import logging
 from typing import Any
 
@@ -39,8 +39,17 @@ def list_spans(tel: Telemetry) -> list[Any]:
     return [s for s in tel.spans() if s.name == "tools/list"]
 
 
+IDENTITY = ("service.version", "service.instance.id")
+
+
 def integrity_events(tel: Telemetry) -> list[tuple[str, dict[str, Any]]]:
-    return [(e.name, dict(e.attributes or {})) for s in list_spans(tel) for e in s.events if e.name in EVENTS]
+    """Integrity events with the ADR 035 identity attributes (service.version / service.instance.id) removed."""
+    return [
+        (e.name, {k: v for k, v in dict(e.attributes or {}).items() if k not in IDENTITY})
+        for s in list_spans(tel)
+        for e in s.events
+        if e.name in EVENTS
+    ]
 
 
 @pytest.fixture(params=FLAVOURS)
@@ -364,18 +373,18 @@ def test_hash_helper_never_raises() -> None:
 # --- dev-mode pins snippet ------------------------------------------------------------------------------------------
 
 
-def test_pins_snippet_is_valid_python_and_round_trips() -> None:
+def test_pins_snippet_is_a_versioned_pins_file_with_pinned_at() -> None:
     hashes = {"b_tool": "sha256:" + "b" * 64, "a_tool": "sha256:" + "a" * 64}
-    text = format_pins_snippet(hashes)
-    comment, code = text.split("\n", 1)
+    text = format_pins_snippet(hashes, now_ms=lambda: 1_780_000_000_000)
+    comment, rest = text.split("\n", 2)[0], text.split("\n", 2)[2]
     assert comment.startswith("[opentel-mcp] tool_integrity")
-    # `tool_integrity={...},` is exactly what the user pastes into instrument_mcp_server(...)
-    call = ast.parse(f"f(\n{code}\n)", mode="eval").body
-    assert isinstance(call, ast.Call)
-    (keyword,) = call.keywords
-    assert keyword.arg == "tool_integrity"
-    assert ast.literal_eval(keyword.value) == {"enabled": True, "pins": hashes}
+    doc = json.loads(rest)
+    assert doc["version"] == 1
+    assert doc["pins"]["a_tool"] == {"hash": hashes["a_tool"], "pinnedAt": "2026-05-28T20:26:40.000Z"}
     assert text.index("a_tool") < text.index("b_tool")  # sorted, so the output is stable
+    # the file it prints is exactly what pins_file loads
+    pins = resolve_tool_integrity_config({"enabled": True, "pins": doc["pins"]}, _quiet)
+    assert dict(pins.pins) == hashes
 
 
 def test_snippet_is_written_once_to_stderr_never_stdout(capsys: pytest.CaptureFixture[str]) -> None:

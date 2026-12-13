@@ -115,6 +115,70 @@ def _auth(err: Coerced) -> str | None:
     return None
 
 
+def is_auth_shaped(err_like: Any) -> bool:
+    """ADR 035: does an error-like value (exception or ``{message, status, name, code}`` mapping) look like an auth
+    failure by the same rules as the ``auth`` classifier? The classifier order puts ``validation`` first, so
+    "401 Unauthorized: invalid token" is categorized ``validation``; the rug-pull composite uses this to refuse it."""
+    try:
+        from ._coerce import coerce_error
+
+        return _auth(coerce_error(err_like)) == "auth"
+    except Exception:
+        return False
+
+
+_GENUINE_VALIDATION_STATUSES = frozenset({400, 422})
+_JSON_RPC_INVALID_PARAMS = -32602
+
+
+def _field(obj: Any, name: str) -> Any:
+    try:
+        if isinstance(obj, dict):
+            return obj.get(name)
+        return getattr(obj, name, None)
+    except Exception:
+        return None
+
+
+def _statuses(err_like: Any) -> list[int]:
+    """``status``, ``statusCode`` and ``response.status`` as ints (bools and non-ints ignored)."""
+    out: list[int] = []
+    response = _field(err_like, "response")
+    for v in (_field(err_like, "status"), _field(err_like, "statusCode"), _field(response, "status")):
+        if isinstance(v, int) and not isinstance(v, bool):
+            out.append(v)
+    return out
+
+
+def is_auth_failure(category: str | None, err_like: Any) -> bool:
+    """v0.19.0: count when ranked ``auth``; or an explicit 401/403 (``status``, ``statusCode``, ``response.status``);
+    or auth-shaped and not a genuine validation error (a schema-validation class, JSON-RPC -32602, or an explicit
+    400/422). Never decided by the category. Mirrors ``isAuthFailure`` in core."""
+    if category == "auth":
+        return True
+    statuses = _statuses(err_like)
+    if any(s in AUTH_KNOWN_STATUSES for s in statuses):
+        return True
+    try:
+        from ._coerce import coerce_error
+
+        coerced = coerce_error(err_like)
+        if isinstance(coerced.name, str) and coerced.name in VALIDATION_KNOWN_NAMES:
+            return False
+        code = _code_raw(coerced)
+        if isinstance(code, int) and not isinstance(code, bool) and code == _JSON_RPC_INVALID_PARAMS:
+            return False
+    except Exception:
+        pass
+    if any(s in _GENUINE_VALIDATION_STATUSES for s in statuses):
+        return False
+    return is_auth_shaped(err_like)
+
+
+def _code_raw(err: Coerced) -> Any:
+    return err.code
+
+
 def _dependency(err: Coerced) -> str | None:
     name = _name(err)
     if name is None:

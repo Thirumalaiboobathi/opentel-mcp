@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.19.0
+
+"Integrity at call time, gateway-ready." Detection only; nothing records tool arguments or results. New features are
+off by default except the call-time integrity attributes and events, which are on whenever `toolIntegrity.enabled`
+is. Designs: ADRs 035 to 039. Conformance contract v3.
+
+### Added
+
+- **Call-time integrity** (ADR 035): `mcp.tool.definition_hash` and `mcp.tool.pin_status` on every `tools/call` span
+  (read from the hashes `tools/list` cached; never hashed per call); events `mcp.tool.integrity.unknown_name`,
+  `mcp.tool.call.error` (pinned/observed hash on failed calls) and `mcp.tool.integrity.suspected_rug_pull` (a change
+  or pin mismatch followed by a validation or unknown-name failure on the first call; never auth/timeout/upstream;
+  once per change). `service.version` and `service.instance.id` on all integrity events.
+- **Pin metadata and file**: pins may be `{ hash, pinnedAt?, note? }` (plain hashes still work);
+  `mcp.tool.pin_age_ms` on `pin_mismatch`; `toolIntegrity.pinsFile` reads a versioned pins file, documented with a JSON
+  Schema in `docs/security/pins-format.md`. The dev-mode helper prints a pins file with `pinnedAt`.
+- **`callerIdentity`** (ADR 036, off): `mcp.caller.id_hash` (salted SHA-256) on `mcp.audit.sensitive_call`; refuses to
+  enable without a salt. New export `hashCallerId`.
+- **`contentDetection`** (ADR 037, off, report-only): `email`, `phone`, `card_number` (Luhn) and `suspicious_pattern`
+  types and counts on tool results and, at `tools/list` time, on tool descriptions. Never matched text.
+- **HTTP `traceparent` fallback** (ADR 038): when `_meta` carries no valid trace context, the request's HTTP
+  `traceparent`/`tracestate` headers are used, so a gateway that forwards headers keeps one trace. Guide:
+  `docs/integrations/agentgateway.md`; example: `examples/agentgateway/`.
+- 287 new shared conformance cases (call-time sequences, failure kinds, caller hash, content types and scans,
+  description scans).
+- **Untrusted tool names** (ADR 039): a `tools/call` name the server never listed is replaced by `_unknown` in the span
+  name, metric labels and events; `gen_ai.tool.name` and `mcp.tool.integrity.unknown_name` carry only a sanitized
+  value (control characters removed, at most 64 characters) plus the new `mcp.tool.name_hash` (SHA-256 prefix).
+  Listed names behave exactly as before. 63 new shared cases (`tool-name.json`, `auth-count.json`).
+
+### Changed
+
+- **`mcp.tool.auth_failures` can count more.** It counts a failure when the classifier ranked it `auth`, or it carries an explicit `401`/`403` (`status`, `statusCode` or `response.status`) whatever its category, or it is auth-shaped and not a genuine validation error. Genuine validation means a schema-validation class (`ZodError`, `ValidationError`, `JoiError`, `YupError`), a JSON-RPC invalid-params error (`code` -32602), or an explicit `400`/`422` status. The category is not consulted, so a message-only `401 Unauthorized: invalid token` or a generic `Error("Forbidden: scope x is required")` counts, while a `ZodError` saying "access denied" and a `422` with auth-looking wording do not. The failure category and fingerprint are unchanged. Re-baseline any alert on it.
+- Dev mode (`setupNodeSdk: true`) builds its resource with the SDK's environment and service-instance-id detectors, so
+  `OTEL_RESOURCE_ATTRIBUTES` and `OTEL_SERVICE_NAME` are respected and a `service.instance.id` is generated. The
+  explicit `serviceName` still wins. Host/process/OS detectors are not enabled.
+- The dev-mode pins output is now a version 1 pins file (JSON) rather than a JS snippet.
+- `pins` entries that are objects without a valid `hash` are skipped with the existing warning.
+
+### Compatibility
+
+- `opentel-mcp-ui` 0.5.0 works with core 0.18.1: spans and the existing security events are ingested and shown; the
+  panels for call-time integrity, caller hashes and content types are simply empty (verified by ingesting a real
+  0.18.1 server into a packed 0.5.0 dashboard).
+- Core 0.19.0 works with `opentel-mcp-ui` 0.4.1: spans are ingested and shown, including `mcp.tool.pin_status` and
+  `mcp.tool.definition_hash` as attributes; 0.4.1 does not know the new events (for example
+  `mcp.tool.integrity.unknown_name`), so they are not displayed there. Upgrade the dashboard to see them.
+
 ## 0.18.1
 
 A patch release: no new features and no change to the signals or metrics

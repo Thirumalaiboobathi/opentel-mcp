@@ -151,6 +151,19 @@ def test_security_section_is_mirrored(contract: Any) -> None:
     assert c.INTEGRITY_SEVERITY_HIGH == ig["severityHigh"]
     assert c.MAX_PINS == ig["maxPins"]
     assert c.MAX_TRACKED_TOOLS == ig["maxTrackedTools"]
+    # contract version 3 (ADRs 035-037)
+    assert list(c.PIN_STATUSES) == ig["pinStatuses"]
+    assert list(c.IDENTITY_ATTRIBUTES) == ig["identityAttributes"]
+    assert list(c.RUG_PULL_FAILURE_KINDS) == ig["rugPullFailureKinds"]
+    assert c.PINS_FILE_VERSION == ig["pinsFileVersion"]
+    assert c.MAX_PIN_NOTE_LENGTH == ig["maxPinNoteLength"]
+    caller = sec["callerIdentity"]
+    assert c.ATTR_CALLER_ID_HASH == caller["attribute"]
+    assert c.MAX_SUBJECT_LENGTH == caller["maxSubjectLength"]
+    assert c.MAX_TOKEN_LENGTH == caller["maxTokenLength"]
+    content = sec["contentDetection"]
+    assert list(c.CONTENT_TYPES) == content["types"]
+    assert c.MAX_SCANNED_DEFINITIONS == content["maxScannedDefinitions"]
 
 
 def test_security_metrics_use_only_the_tool_label(contract: Any) -> None:

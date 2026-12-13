@@ -21,6 +21,32 @@ a trace backend shows a green request while the agent just got an error. This pa
 On mcp 2.x the SDK already marks an `isError` span red; what it does not give you is the fingerprints, categories,
 metrics and privacy controls above.
 
+## What's new in 0.3.0 (core 0.19 parity, conformance contract v3)
+
+Same behaviour and the same fixtures as core 0.19.0 ([ADRs 035 to 038](../../docs/adr/035-call-time-integrity.md)).
+Detection only; no tool arguments or results are recorded.
+
+* **Call-time integrity** (with `tool_integrity={"enabled": True}`): `mcp.tool.definition_hash` and
+  `mcp.tool.pin_status` (`match` / `mismatch` / `unpinned` / `unknown_tool`) on every `tools/call` span, read from the
+  hashes `tools/list` cached; `mcp.tool.integrity.unknown_name`; `mcp.tool.call.error` (pinned and observed hash) on
+  failed calls; `mcp.tool.pin_age_ms` on `pin_mismatch`; and `mcp.tool.integrity.suspected_rug_pull` when the first call
+  after a definition change fails validation or with an unknown name (never auth/timeout/network).
+  `service.version` / `service.instance.id` are copied onto integrity events.
+* **Pins** accept `"sha256:..."` or `{"hash", "pinnedAt", "note"}`, plus `pins_file="./tool-pins.json"`:
+  [docs/security/pins-format.md](../../docs/security/pins-format.md). Dev mode prints a ready-to-save pins file.
+* **`caller_identity={"enabled": True, "salt": "...", "source": "jwt-sub" | "client-id" | callable}`** (off): adds
+  `mcp.caller.id_hash` to `mcp.audit.sensitive_call`. Auth info comes from the `mcp` SDK's auth context
+  (`get_access_token()`); a callable receives `{"token", "clientId", "extra"}`. Never the token or raw subject.
+  Refuses to enable without a salt.
+* **`content_detection={"enabled": True}`** (off, report-only): `email`, `phone`, `card_number`, `suspicious_pattern`
+  types and counts on results (`mcp.tool.content.*`) and flagged tool descriptions
+  (`mcp.tool.description.flagged`). Never matched text.
+* **Dev mode** adds a random `service.instance.id` to its resource when none is configured (the environment detector
+  already honours `OTEL_RESOURCE_ATTRIBUTES`).
+* **Gateways:** a `traceparent` HTTP header is used when `_meta` carries none
+  ([guide](../../docs/integrations/agentgateway.md)); only unit-tested, not verified on a live transport.
+
+
 ## Install
 
 ```sh

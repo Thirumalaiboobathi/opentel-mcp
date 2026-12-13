@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://agentgateway.dev/schema/config
+# Shape taken from agentgateway.dev "Streamable HTTP Transport" (local/main) and the standalone "Set up and
+# customize traces" page. Not run in the environment this example was written in: see docs/integrations/agentgateway.md.
+frontendPolicies:
+  tracing:
+    host: localhost:4317       # the collector below (OTLP gRPC)
+    randomSampling: true
+mcp:
+  port: 3000
+  policies:
+    cors:
+      allowOrigins:
+        - "*"
+      allowHeaders:
+        - "*"
+      exposeHeaders:
+        - "Mcp-Session-Id"
+  targets:
+  - name: mcp
+    mcp:
+      host: http://localhost:3005/mcp

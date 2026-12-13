@@ -52,6 +52,62 @@
       "type": "secret_assignment"
     }
   ],
+  "toolNamePatterns": {
+    "prelisting": "^[A-Za-z0-9._:/@-]{1,128}$",
+    "strip": "[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2064\\u2066-\\u206f\\ufeff]"
+  },
+  "contentPatterns": [
+    {
+      "type": "email",
+      "source": "(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\\.[A-Za-z]{2,24}(?![A-Za-z0-9-])",
+      "flags": "g"
+    },
+    {
+      "type": "card_number",
+      "source": "(?<![0-9])[0-9](?:[ -]?[0-9]){12,18}(?![0-9])",
+      "flags": "g"
+    },
+    {
+      "type": "phone",
+      "source": "(?<![A-Za-z0-9_+.-])\\+[1-9][0-9]{0,2}(?:[ .-]?\\(?[0-9]{1,4}\\)?){2,5}(?![0-9])",
+      "flags": "g"
+    },
+    {
+      "type": "phone",
+      "source": "(?<![A-Za-z0-9_+.-])(?<![0-9][ -])(?:\\([0-9]{2,4}\\)[ -]?|[0-9]{2,4}[ -])[0-9]{3,4}[ -][0-9]{3,4}(?![A-Za-z0-9_.-])(?![ -][0-9])",
+      "flags": "g"
+    },
+    {
+      "type": "suspicious_pattern",
+      "source": "\\b(?:ignore|disregard|forget)\\s+(?:all\\s+|any\\s+|the\\s+)?(?:previous|prior|above|earlier)\\s+(?:instructions?|prompts?|rules|directions)\\b",
+      "flags": "gi"
+    },
+    {
+      "type": "suspicious_pattern",
+      "source": "\\b(?:do\\s+not|don't|never)\\s+(?:tell|inform|mention\\s+(?:this\\s+)?to)\\s+the\\s+user\\b",
+      "flags": "gi"
+    },
+    {
+      "type": "suspicious_pattern",
+      "source": "\\b(?:do\\s+not|don't|never)\\s+(?:mention|disclose|reveal)\\s+(?:this|these)\\s+instructions?\\b",
+      "flags": "gi"
+    },
+    {
+      "type": "suspicious_pattern",
+      "source": "<\\s*important\\s*>",
+      "flags": "gi"
+    },
+    {
+      "type": "suspicious_pattern",
+      "source": "\\byou\\s+are\\s+now\\s+(?:in\\s+)?(?:developer|debug|dan|jailbreak)\\s+mode\\b",
+      "flags": "gi"
+    },
+    {
+      "type": "suspicious_pattern",
+      "source": "[\\u202a-\\u202e\\u2066-\\u2069]|\\udb40[\\udc00-\\udc7f]",
+      "flags": "g"
+    }
+  ],
   "normalizeSteps": [
     {
       "source": "\\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\b",

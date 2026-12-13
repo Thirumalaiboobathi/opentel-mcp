@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.5.0
+
+### Added
+
+- **Security panel for opentel-mcp 0.19.0**: the suspected rug-pull event shown prominently, calls by pin status,
+  definition hashes grouped by `service.instance.id` ("3 agree, 1 differs"), pin age on mismatches, caller hash
+  prefixes on sensitive calls, and PII / `suspicious_pattern` types and counts. Read-only; hashes and caller ids are
+  shown as 12-character prefixes.
+- The receiver and in-process collector keep `service.instance.id` and `service.version` from the resource on
+  retained spans, and the event whitelist covers the new events (types as short string lists only).
+
+### Changed
+
+- Requires `opentel-mcp` ^0.19.0 for the new panels; older cores simply show fewer sections.
+
+### Compatibility
+
+- **0.5.0 with core 0.18.x: works.** Verified by ingesting a packed core 0.18.1 server into a packed 0.5.0 dashboard
+  (spans, `mcp.audit.sensitive_call` and `pin_mismatch` events shown; the new panel sections are empty). The peer range
+  (`opentel-mcp >=0.8.0 <1.0.0`) is unchanged.
+- **Core 0.19.0 with ui 0.4.x: works, with less detail.** Verified the same way with 0.4.1: spans and attributes are
+  ingested; 0.4.1 does not display events it does not know (for example `mcp.tool.integrity.unknown_name`).
+
 ## 0.4.1
 
 ### Fixed

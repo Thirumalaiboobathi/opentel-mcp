@@ -10,6 +10,8 @@ from opentelemetry import trace
 
 from . import _adapters as adapters
 from ._config import resolve_options
+from ._content import DescriptionScanner
+from ._identity import identity_from_provider
 from ._integrity import ToolIntegrityObserver
 from ._listing import ToolsListRecorder
 from ._metrics import MetricsRecorder
@@ -56,6 +58,8 @@ def instrument_mcp_server(
     sensitive_tools: list[str] | None = None,
     secret_leak_detection: dict[str, Any] | None = None,
     tool_integrity: dict[str, Any] | None = None,
+    caller_identity: dict[str, Any] | None = None,
+    content_detection: dict[str, Any] | None = None,
     **unknown: Any,
 ) -> ServerT:
     """Instrument an MCP server's ``tools/call`` handler with OpenTelemetry spans and metrics.
@@ -88,13 +92,25 @@ def instrument_mcp_server(
             the ``mcp.tool.secret_leaks`` counter. ``max_scan_bytes`` (default 65536) is counted in UTF-16 code
             units, exactly like the JS package, not bytes. The matched text is never recorded. A signal, not a
             guarantee: pattern-based, and it never changes span status.
-        tool_integrity: ``{"enabled": bool, "pins": {tool_name: "sha256:<64 hex>"}}`` (ADR 029; opt-in, default off).
+        tool_integrity: ``{"enabled": bool, "pins": {tool_name: "sha256:<64 hex>" | {"hash", "pinnedAt"?, "note"?}},
+            "pins_file": path}`` (ADRs 029, 035; opt-in, default off). With it on, every ``tools/call`` span also gets
+            ``mcp.tool.definition_hash`` and ``mcp.tool.pin_status`` (read from the cached hashes, never hashed per
+            call), failed calls add ``mcp.tool.call.error`` with the pinned/observed hashes, and the first call after a
+            change that fails validation or with an unknown name adds ``mcp.tool.integrity.suspected_rug_pull``.
             Hashes every tool definition (name, title, description, input/output schema, annotations) from each
             ``tools/list`` response and emits edge-triggered ``mcp.tool.integrity.changed`` / ``.pin_mismatch`` /
             ``.added`` / ``.removed`` events on the ``tools/list`` span plus the ``mcp.tool.integrity_violations``
             counter. Hashes and tool names only, never description or schema text. Detection, not prevention. Get the
             current hashes from ``server.get_tool_integrity_hashes()`` (dev mode with ``setup_sdk=True`` also prints a
-            ``pins`` snippet once to stderr), or hash one definition with :func:`compute_tool_definition_hash`.
+            pins file once to stderr), or hash one definition with :func:`compute_tool_definition_hash`.
+        caller_identity: ``{"enabled": bool, "salt": str, "source": "jwt-sub" | "client-id" | callable}`` (ADR 036;
+            opt-in, default off). Adds ``mcp.caller.id_hash`` (SHA-256 of ``salt:subject``) to
+            ``mcp.audit.sensitive_call`` events. Never the token, the raw subject or other claims. Enabling without a
+            salt is refused with one warning.
+        content_detection: ``{"enabled": bool, "pii": bool, "suspicious_instructions": bool, "descriptions": bool,
+            "max_scan_bytes": int}`` (ADR 037; opt-in, default off, report-only). Types (``email``, ``phone``,
+            ``card_number``, ``suspicious_pattern``) and counts only, in tool results and tool descriptions. Never
+            the matched text; never blocks.
 
     Never raises into the host, with one exception: ``setup_sdk=True`` without ``service_name`` raises
     ``ValueError`` here, at startup.
@@ -112,6 +128,8 @@ def instrument_mcp_server(
         sensitive_tools=sensitive_tools,
         secret_leak_detection=secret_leak_detection,
         tool_integrity=tool_integrity,
+        caller_identity=caller_identity,
+        content_detection=content_detection,
         **unknown,
     )
     try:
@@ -154,18 +172,28 @@ def _instrument(server: Any, options: Any) -> None:
     metrics_recorder = MetricsRecorder() if options.enable_metrics else None
     recorder = ToolCallRecorder(options, tracer, metrics_recorder, "own")
 
-    listing: ToolsListRecorder | None = None
-    if not options.tool_integrity.enabled:
-        _attach_integrity_getter(high if high is not None else lowlevel, lowlevel, None)
-    else:
+    identity = identity_from_provider(
+        trace.get_tracer_provider()
+    )  # ADR 035: service.version / service.instance.id
+    observer: ToolIntegrityObserver | None = None
+    if options.tool_integrity.enabled:
         record_violation = (
             metrics_recorder.record_integrity_violation if metrics_recorder is not None else None
         )
         observer = ToolIntegrityObserver(
-            options.tool_integrity, record_violation, print_pins=options.setup_sdk
+            options.tool_integrity, record_violation, print_pins=options.setup_sdk, identity=identity
         )
-        listing = ToolsListRecorder(tracer, observer, options.error_recording, recorder.state)
-        _attach_integrity_getter(high if high is not None else lowlevel, lowlevel, observer)
+        recorder.integrity = observer
+    descriptions = (
+        DescriptionScanner(options.content_detection, identity)
+        if options.content_detection.enabled and options.content_detection.descriptions
+        else None
+    )
+    # ADR 039: always installed, so tools/call can tell listed names from untrusted ones (names only when nothing else is on).
+    listing = ToolsListRecorder(
+        tracer, observer, options.error_recording, recorder.state, descriptions, recorder.names
+    )
+    _attach_integrity_getter(high if high is not None else lowlevel, lowlevel, observer)
 
     if kind == "v1":
         installed = adapters.install_v1(lowlevel, recorder, listing)

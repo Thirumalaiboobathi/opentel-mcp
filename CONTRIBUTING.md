@@ -82,7 +82,7 @@ Run these in order — each step assumes the previous one passed:
 Prefer the tag-triggered release workflow (`docs/security/releasing.md`): a manual
 `npm publish` can't carry [npm provenance](https://docs.npmjs.com/generating-provenance-statements)
 (npm only generates it inside a CI provider's OIDC context). `opentel-mcp` 0.18.0 and
-`opentel-mcp-ui` 0.4.0 were published by hand and have none.
+`opentel-mcp-ui` 0.4.0 were published by hand and have none; so are `opentel-mcp` 0.19.0, `opentel-mcp-ui` 0.5.0 and PyPI 0.3.0.
 
 ## Releasing the Python package
 

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from opentelemetry.trace import Span
@@ -120,7 +120,12 @@ def mark_sensitive(span: Span) -> None:
 
 
 def record_sensitive_audit(
-    span: Span, tool_name: str, outcome: str, duration_ms: float, failure_category: str = ""
+    span: Span,
+    tool_name: str,
+    outcome: str,
+    duration_ms: float,
+    failure_category: str = "",
+    caller: Mapping[str, str] | None = None,
 ) -> None:
     """Add the ``mcp.audit.sensitive_call`` event. Never raises; never arguments or results."""
     with contextlib.suppress(Exception):
@@ -132,4 +137,6 @@ def record_sensitive_audit(
         }
         if failure_category:
             attributes[c.FINGERPRINT_ATTRIBUTE_KEYS["CATEGORY"]] = failure_category
+        if caller:
+            attributes.update(caller)  # ADR 036: mcp.caller.id_hash, only when caller identity is on
         span.add_event(c.EVENT_AUDIT_SENSITIVE_CALL, attributes)

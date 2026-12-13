@@ -90,3 +90,18 @@ describe('SecurityPanel', () => {
     expect(el.textContent).not.toContain('x'.repeat(200));
   });
 });
+
+describe('SecurityPanel v0.19', () => {
+  it('shows the suspected rug pull prominently and the replica disagreement', () => {
+    const H = (c: string) => 'sha256:' + c.repeat(64);
+    const c = render([
+      plain({ events: [{ name: 'mcp.tool.integrity.suspected_rug_pull', attributes: { 'gen_ai.tool.name': 'echo', 'mcp.tool.pinned_hash': H('1'), 'mcp.tool.observed_hash': H('2'), 'mcp.tool.integrity.error_category': 'validation' } }] }),
+      plain({ attributes: { 'mcp.tool.definition_hash': H('1'), 'mcp.tool.pin_status': 'match', 'service.instance.id': 'r1' } }),
+      plain({ attributes: { 'mcp.tool.definition_hash': H('2'), 'mcp.tool.pin_status': 'mismatch', 'service.instance.id': 'r2' } }),
+    ]);
+    expect(c.querySelector('[data-testid="security-rug-pulls"]')?.textContent).toContain('Suspected rug pull');
+    expect(c.querySelector('[role="alert"]')).not.toBeNull();
+    expect(c.querySelector('[data-testid="replica-disagree-echo"]')?.textContent).toContain('1 agree, 1 differ');
+    expect(c.querySelector('[data-testid="pin-row-echo"]')).not.toBeNull();
+  });
+});
