@@ -64,8 +64,27 @@ def test_update_and_setdefault_also_wrap_and_other_keys_are_untouched() -> None:
     async def other(req: Any) -> Any:
         return None
 
-    server.request_handlers[types.ListToolsRequest] = other
-    assert server.request_handlers[types.ListToolsRequest] is other
+    # Keys unrelated to tools are never touched. (tools/list IS wrapped since 0.3.0, to learn the listed tool names:
+    # ADR 039; see the next test.)
+    server.request_handlers[types.ListPromptsRequest] = other
+    assert server.request_handlers[types.ListPromptsRequest] is other
+
+
+def test_tools_list_is_always_wrapped_to_learn_tool_names_but_the_response_is_untouched() -> None:
+    import anyio
+    from mcp import types
+
+    server = _server()
+
+    async def listing(req: Any) -> Any:
+        return types.ServerResult(types.ListToolsResult(tools=[]))
+
+    server.request_handlers[types.ListToolsRequest] = listing
+    instrument_mcp_server(server)
+    wrapped = server.request_handlers[types.ListToolsRequest]
+    assert wrapped is not listing and _adapters._is_wrapped(wrapped)
+    result = anyio.run(wrapped, types.ListToolsRequest(method="tools/list"))
+    assert isinstance(result.root, types.ListToolsResult) and result.root.tools == []
 
 
 async def test_no_double_spans_when_the_handler_is_registered_before_and_after_instrumenting(
