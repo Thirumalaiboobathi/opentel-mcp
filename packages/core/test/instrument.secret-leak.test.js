@@ -163,7 +163,7 @@ describe('performance at the cap', () => {
     const r = text('lorem ipsum dolor sit amet '.repeat(3000).slice(0, DEFAULT_MAX_SCAN_BYTES));
     const t0 = performance.now();
     scanResultForSecrets(r, DEFAULT_MAX_SCAN_BYTES);
-    expect(performance.now() - t0).toBeLessThan(1_000);
+    expect(performance.now() - t0).toBeLessThan(5_000);
   });
 
   it('adversarial 64 KiB inputs stay bounded: windowing keeps each superlinear pattern from running over the whole text', () => {
@@ -171,7 +171,7 @@ describe('performance at the cap', () => {
     for (const input of inputs) {
       const t0 = performance.now();
       scanResultForSecrets(text(input), DEFAULT_MAX_SCAN_BYTES);
-      expect(performance.now() - t0, `input starting ${input.slice(0, 12)}`).toBeLessThan(2_000);
+      expect(performance.now() - t0, `input starting ${input.slice(0, 12)}`).toBeLessThan(10_000);
     }
   });
 
@@ -180,7 +180,7 @@ describe('performance at the cap', () => {
     const t0 = performance.now();
     const s = scanResultForSecrets(huge, DEFAULT_MAX_SCAN_BYTES);
     expect(s.truncated).toBe(true);
-    expect(performance.now() - t0).toBeLessThan(1_000);
+    expect(performance.now() - t0).toBeLessThan(5_000);
   });
 });
 

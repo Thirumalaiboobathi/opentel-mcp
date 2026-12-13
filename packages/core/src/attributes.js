@@ -319,6 +319,16 @@ export const ATTR_MCP_TOOL_SECRET_LEAK_SCAN_TRUNCATED = 'mcp.tool.secret_leak.sc
 /** ADR 032 (v0.18.0): boolean span attribute, `true` on a call to a tool listed in `sensitiveTools`. Span-only. */
 export const ATTR_MCP_TOOL_SENSITIVE = 'mcp.tool.sensitive';
 /** ADR 032: span event added when a sensitive tool call ends. Carries outcome and duration, never arguments. */
+/** ADR 037 (v0.19.0): report-only PII / suspicious-pattern detection. Types and counts, never matched text. */
+export const ATTR_MCP_TOOL_CONTENT_DETECTED = 'mcp.tool.content.detected';
+export const ATTR_MCP_TOOL_CONTENT_TYPES = 'mcp.tool.content.types';
+export const ATTR_MCP_TOOL_CONTENT_COUNT = 'mcp.tool.content.count';
+export const ATTR_MCP_TOOL_CONTENT_SCAN_TRUNCATED = 'mcp.tool.content.scan_truncated';
+export const SPAN_EVENT_DESCRIPTION_FLAGGED = 'mcp.tool.description.flagged';
+
+/** ADR 036 (v0.19.0): salted SHA-256 (hex) of the caller's identity claim; opt-in. */
+export const ATTR_MCP_CALLER_ID_HASH = 'mcp.caller.id_hash';
+
 export const SPAN_EVENT_NAME_AUDIT_SENSITIVE_CALL = 'mcp.audit.sensitive_call';
 /** ADR 032: duration of the call, in milliseconds, on the audit event. */
 export const ATTR_MCP_TOOL_DURATION_MS = 'mcp.tool.duration_ms';

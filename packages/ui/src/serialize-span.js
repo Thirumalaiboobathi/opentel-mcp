@@ -39,6 +39,23 @@ const NAMED_ATTRIBUTE_KEYS = new Set([
   'mcp.tool.argument_count',
 ]);
 
+/** Replica identity (ADR 035): the two resource attributes kept on a tool-call span so the dashboard can group by replica. */
+const IDENTITY_KEYS = ['service.instance.id', 'service.version'];
+
+/**
+ * @param {Record<string, unknown> | undefined} resourceAttributes
+ * @returns {Record<string, string>}
+ */
+export function identityFromResource(resourceAttributes) {
+  /** @type {Record<string, string>} */
+  const out = {};
+  for (const key of IDENTITY_KEYS) {
+    const v = resourceAttributes?.[key];
+    if (typeof v === 'string' && v) out[key] = v.slice(0, 128);
+  }
+  return out;
+}
+
 /** @type {Record<number, SerializedSpan['status']>} */
 export const STATUS_CODE_NAMES = {
   [SpanStatusCode.UNSET]: 'UNSET',
@@ -100,9 +117,15 @@ export function serializeSpan(span) {
     startTimeMs: hrTimeToMs(span.startTime),
     durationMs: hrTimeToMs(span.duration),
     status: STATUS_CODE_NAMES[span.status?.code] ?? 'UNSET',
-    ...spanFieldsFromAttributes(span.attributes ?? {}),
+    ...withIdentity(spanFieldsFromAttributes(span.attributes ?? {}), span.resource?.attributes),
     ...(events.length > 0 ? { events } : {}),
   };
+}
+
+/** @param {ReturnType<typeof spanFieldsFromAttributes>} fields @param {Record<string, unknown> | undefined} resourceAttributes */
+export function withIdentity(fields, resourceAttributes) {
+  Object.assign(fields.attributes, identityFromResource(resourceAttributes));
+  return fields;
 }
 
 /**

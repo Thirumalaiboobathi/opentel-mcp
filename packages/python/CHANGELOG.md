@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.3.0
+
+Parity with core 0.19.0 (ADRs 035 to 039), conformance contract v3. Detection only; no tool arguments or results are
+recorded. Everything new is off by default except the call-time integrity attributes and events, which are on
+whenever `tool_integrity` is enabled.
+
+### Added
+
+* Call-time integrity: `mcp.tool.definition_hash`, `mcp.tool.pin_status`, `mcp.tool.integrity.unknown_name`,
+  `mcp.tool.call.error`, `mcp.tool.pin_age_ms`, `mcp.tool.integrity.suspected_rug_pull`; identity attributes on
+  integrity events.
+* Pins as `{"hash", "pinnedAt", "note"}` and `pins_file`; dev mode prints a pins file.
+* `caller_identity` (`mcp.caller.id_hash`) and `content_detection` (`mcp.tool.content.*`,
+  `mcp.tool.description.flagged`).
+* HTTP `traceparent` header fallback when `_meta` has none (unit-tested only).
+* Passes the same 287 new shared fixtures as core.
+* Untrusted tool names (ADR 039): an unlisted `tools/call` name becomes `_unknown` in the span name, metric labels and
+  events; `gen_ai.tool.name` and `mcp.tool.integrity.unknown_name` carry only a sanitized value (at most 64
+  characters) plus `mcp.tool.name_hash`.
+
+### Changed
+
+* `mcp.tool.auth_failures` can count more (ADR 039). It counts a failure when the classifier ranked it `auth`, or it carries an explicit `401`/`403` (`status`, `statusCode` or `response.status`) whatever its category, or it is auth-shaped and not a genuine validation error. Genuine validation means a schema-validation class (`ZodError`, `ValidationError`, `JoiError`, `YupError`), a JSON-RPC invalid-params error (`code` -32602), or an explicit `400`/`422` status. The category is not consulted, so a message-only `401 Unauthorized: invalid token` or a generic `Error("Forbidden: scope x is required")` counts, while a `ZodError` saying "access denied" and a `422` with auth-looking wording do not. Category and fingerprint are unchanged. Re-baseline any alert on this counter.
+* Dev mode adds a random `service.instance.id` to its resource when none is configured.
+
+### Compatibility
+
+* Needs no particular core or dashboard version: it exports standard OTLP. With `opentel-mcp-ui` 0.5.0 the new
+  Security panel sections work; with 0.4.x the spans are ingested and the new events it does not know are not shown.
+
 ## 0.2.0
 
 Security observability, matching core 0.18 (ADRs 029 to 032; Python amendment in ADR 028). Conformance contract v2.

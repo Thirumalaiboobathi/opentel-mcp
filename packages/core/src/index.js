@@ -10,3 +10,4 @@ export { calculateCost } from './cost/calculator.js';
 
 export { FRESHNESS_META_KEY } from './staleness.js';
 export { computeToolDefinitionHash } from './tool-integrity/hash.js';
+export { hashCallerId } from './caller-identity.js';

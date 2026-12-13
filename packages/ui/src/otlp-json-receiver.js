@@ -28,7 +28,7 @@
  * fighting a library that solves a different half of the problem.
  */
 
-import { STATUS_CODE_NAMES, spanFieldsFromAttributes, toOperationSpan } from './serialize-span.js';
+import { STATUS_CODE_NAMES, spanFieldsFromAttributes, toOperationSpan, withIdentity } from './serialize-span.js';
 import { isOperationSpanName } from './span-method.js';
 import { sanitizeSpanEvents, isSecurityListSpan, MAX_EVENTS_PER_SPAN } from './security-events.js';
 
@@ -126,7 +126,7 @@ export function parseOtlpJsonTraceRequest(body) {
           startTimeMs,
           durationMs: endTimeMs - startTimeMs,
           status: STATUS_CODE_NAMES[span.status?.code ?? 0] ?? 'UNSET',
-          ...spanFieldsFromAttributes(attributes),
+          ...withIdentity(spanFieldsFromAttributes(attributes), decodeAttributes(resourceSpan?.resource?.attributes)),
           ...(events.length > 0 ? { events } : {}),
         };
         // Resource/prompt spans keep only the allowlisted fields (see toOperationSpan).

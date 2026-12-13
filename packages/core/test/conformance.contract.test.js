@@ -58,7 +58,7 @@ describe('conformance/contract.json (ADR 028)', () => {
     ]);
     for (const m of committed.metrics.slice(4)) expect(m.labelKeys).toEqual(['gen_ai.tool.name']);
     const sec = committed.security;
-    for (const e of sec.spanEvents) expect(e.name).toMatch(/^mcp\.(tool\.integrity|audit)\./);
+    for (const e of sec.spanEvents) expect(e.name).toMatch(/^mcp\.(tool\.(integrity|call|description)|audit)\./);
     expect(sec.secretTypes).toEqual(['url_credentials', 'jwt', 'http_auth_credential', 'aws_access_key_id', 'provider_api_key', 'secret_assignment']);
     expect(sec.secretLeak.budgetUnit).toBe('utf16-code-units');
     // every secret step in patterns.json names one of the types

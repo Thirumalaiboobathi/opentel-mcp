@@ -299,8 +299,11 @@ describe('formatPinsSnippet', () => {
   it('is a copy-pasteable, sorted snippet with names JSON-escaped', () => {
     const text = formatPinsSnippet({ 'b"x': BASE_HASH, a: BASE_HASH });
     expect(text.indexOf('"a"')).toBeLessThan(text.indexOf('"b\\"x"'));
-    expect(text).toContain(`"a": "${BASE_HASH}",`);
-    expect(text).toContain('toolIntegrity: {');
+    const doc = JSON.parse(text.slice(text.indexOf('{\n')));
+    expect(doc.version).toBe(1);
+    expect(doc.pins.a.hash).toBe(BASE_HASH);
+    expect(doc.pins.a.pinnedAt).toMatch(/^\d{4}-\d\d-\d\dT/);
+    expect(text).toContain('pinsFile');
   });
 });
 
@@ -515,7 +518,8 @@ describe('tool integrity on real servers', () => {
       await list();
       const snippets = stderr.filter((c) => c.includes('toolIntegrity: current tool definition hashes'));
       expect(snippets).toHaveLength(1);
-      expect(snippets[0]).toMatch(/"get_quote": "sha256:[0-9a-f]{64}",/);
+      expect(snippets[0]).toMatch(/"hash": "sha256:[0-9a-f]{64}"/);
+      expect(snippets[0]).toMatch(/"pinnedAt": "/);
       expect(stdout.join('')).not.toContain('toolIntegrity');
       await instrumented.shutdown();
     });

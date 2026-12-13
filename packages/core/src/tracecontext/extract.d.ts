@@ -7,4 +7,4 @@ import type { Context } from '@opentelemetry/api';
  * no valid `traceparent`. Never throws. See ADR 017
  * (`docs/adr/017-trace-context-propagation.md`).
  */
-export function extractTraceContext(meta: unknown, baseContext?: Context): Context;
+export function extractTraceContext(meta: unknown, baseContext?: Context, httpHeaders?: unknown): Context;

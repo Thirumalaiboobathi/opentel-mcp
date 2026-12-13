@@ -27,3 +27,4 @@ __pycache__/
 packages/python/dist/
 .coverage
 pytest.log
+examples/agentgateway/out/

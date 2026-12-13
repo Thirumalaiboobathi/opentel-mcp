@@ -84,6 +84,19 @@ export function resolveSecretLeakConfig(partial) {
  *   scannable text or could not be read.
  */
 export function scanResultForSecrets(result, maxScan) {
+  return scanResultWith(detectSecretTypes, result, maxScan);
+}
+
+/**
+ * The windowed scan shared by secret leak (ADR 030) and content detection (ADR 037): runs `detect` over each text
+ * item in chunks, within a total character budget. Never throws.
+ *
+ * @param {(text: string) => { types: Iterable<string>, count: number }} detect
+ * @param {unknown} result
+ * @param {number} maxScan
+ * @returns {{ types: Set<string>, count: number, truncated: boolean } | null}
+ */
+export function scanResultWith(detect, result, maxScan) {
   try {
     const content = /** @type {any} */ (result)?.content;
     if (!Array.isArray(content)) return null;
@@ -105,7 +118,7 @@ export function scanResultForSecrets(result, maxScan) {
       if (take.length < text.length) truncated = true;
       remaining -= take.length;
       for (let start = 0; start < take.length; start += CHUNK_SIZE) {
-        const found = detectSecretTypes(take.slice(start, Math.min(take.length, start + CHUNK_SIZE + CHUNK_OVERLAP)));
+        const found = detect(take.slice(start, Math.min(take.length, start + CHUNK_SIZE + CHUNK_OVERLAP)));
         for (const t of found.types) types.add(t);
         count += found.count;
         if (count >= MAX_DETECTED_MATCHES) {

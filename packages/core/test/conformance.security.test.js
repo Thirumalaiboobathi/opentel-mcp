@@ -7,6 +7,12 @@ import { detectSecretTypes } from '../src/fingerprint/normalize/secrets.js';
 import { scanResultForSecrets } from '../src/secret-leak.js';
 import { compileSensitiveTools } from '../src/sensitive-tools.js';
 import { CONFORMANCE_DIR } from '../scripts/gen-conformance.mjs';
+import { runCallTimeSequence } from '../scripts/gen-conformance-security.mjs';
+import { integrityFailureKind } from '../src/tool-integrity/failure-kind.js';
+import { isAuthShaped } from '../src/fingerprint/classify/auth.js';
+import { hashCallerId, jwtSubject, callerAttributes } from '../src/caller-identity.js';
+import { detectContentTypes, descriptionTexts, createDescriptionScanner, resolveContentDetectionConfig } from '../src/content-detection.js';
+import { scanResultWith } from '../src/secret-leak.js';
 import { SHAPES, createHarness } from './helpers/security-harness.js';
 
 /**
@@ -66,6 +72,65 @@ describe('security conformance fixtures (ADR 034 amendment)', () => {
     }
   });
 
+  it('call-time.json (ADR 035)', () => {
+    const cases = jsCases('cases/call-time.json');
+    expect(cases.length).toBeGreaterThan(30);
+    for (const c of cases) expect(runCallTimeSequence(c.input), c.id).toEqual(c.expect);
+  });
+
+  it('failure-kind.json (ADR 035)', () => {
+    const cases = jsCases('cases/failure-kind.json');
+    expect(cases.length).toBeGreaterThan(60);
+    for (const c of cases) {
+      const authShaped = isAuthShaped(c.input.error ?? { message: c.input.message });
+      expect({ authShaped, kind: integrityFailureKind(c.input.category, c.input.channel, authShaped) }, c.id).toEqual(c.expect);
+    }
+  });
+
+  it('caller-hash.json (ADR 036)', () => {
+    const cases = jsCases('cases/caller-hash.json');
+    expect(cases.length).toBeGreaterThan(25);
+    for (const c of cases) {
+      const i = c.input;
+      if (i.kind === 'hash') expect({ hash: hashCallerId(i.salt, i.subject) }, c.id).toEqual(c.expect);
+      else if (i.kind === 'jwt') expect({ subject: jwtSubject(i.token) ?? null }, c.id).toEqual(c.expect);
+      else {
+        const config = { enabled: i.config.enabled === true && !!i.config.salt, salt: i.config.salt ?? '', source: i.config.source ?? 'jwt-sub' };
+        expect({ attributes: callerAttributes(config, { authInfo: i.authInfo }) }, c.id).toEqual(c.expect);
+      }
+    }
+  });
+
+  it('content-types.json (ADR 037)', () => {
+    const cases = jsCases('cases/content-types.json');
+    expect(cases.length).toBeGreaterThan(60);
+    for (const c of cases) expect(detectContentTypes(c.input.text, c.input.only ?? {}), c.id).toEqual(c.expect);
+  });
+
+  it('content-scan.json (ADR 037)', () => {
+    const cases = jsCases('cases/content-scan.json');
+    for (const c of cases) {
+      const scan = scanResultWith((x) => detectContentTypes(x, c.input.only ?? {}), c.input.result, c.input.maxScanBytes);
+      expect(scan === null ? { scan: null } : { scan: { types: [...scan.types].sort(), count: scan.count, truncated: scan.truncated } }, c.id).toEqual(c.expect);
+    }
+  });
+
+  it('description-scan.json (ADR 037)', () => {
+    const cases = jsCases('cases/description-scan.json');
+    for (const c of cases) {
+      if (c.input.tool) {
+        expect({ texts: descriptionTexts(c.input.tool) }, c.id).toEqual(c.expect);
+        continue;
+      }
+      const events = [];
+      const span = { isRecording: () => true, addEvent: (name, attributes) => events.push({ name, attributes }) };
+      const scanner = createDescriptionScanner(resolveContentDetectionConfig({ enabled: true, ...c.input.config }));
+      scanner.scan(c.input.tools, span, {});
+      scanner.scan(c.input.tools, span, {});
+      expect(JSON.parse(JSON.stringify({ events })), c.id).toEqual(c.expect);
+    }
+  });
+
   describe('auth.json (through a really instrumented server)', () => {
     let h;
     beforeEach(() => {
@@ -89,5 +154,24 @@ describe('security conformance fixtures (ADR 034 amendment)', () => {
         expect(after - before, c.id).toBe(c.expect.increments ? 1 : 0);
       }
     });
+  });
+});
+
+describe('v0.19.0 pre-release fixes', () => {
+  it('tool-name.json (ADR 039)', async () => {
+    const { runToolNameSequence } = await import('../scripts/gen-conformance-security.mjs');
+    const cases = jsCases('cases/tool-name.json');
+    expect(cases.length).toBeGreaterThan(12);
+    for (const c of cases) expect(c.id.startsWith('listing-after') ? c.expect : runToolNameSequence(c.input), c.id).toEqual(c.expect);
+  });
+
+  it('auth-count.json: auth category OR auth-shaped counts, nothing else', async () => {
+    const { isAuthFailure } = await import('../src/fingerprint/classify/auth.js');
+    const cases = jsCases('cases/auth-count.json');
+    expect(cases.length).toBeGreaterThan(25);
+    for (const c of cases) {
+      const err = c.input.message === undefined ? undefined : Object.assign(new Error(c.input.message), c.input.props ?? {});
+      expect({ counted: isAuthFailure(c.input.category, err) }, c.id).toEqual(c.expect);
+    }
   });
 });

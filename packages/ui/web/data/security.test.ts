@@ -92,3 +92,44 @@ describe('deriveSecurity', () => {
     expect(data.skew[0]?.maxMs).toBe(4_300);
   });
 });
+
+describe('deriveSecurity: v0.19 signals (ADRs 035-037)', () => {
+  const H = (c: string) => 'sha256:' + c.repeat(64);
+  const call = (instance: string, hash: string, status: string, at = 1_700_000_000_000) =>
+    span({ startTimeMs: at, attributes: { 'mcp.tool.definition_hash': hash, 'mcp.tool.pin_status': status, 'service.instance.id': instance } });
+
+  it('counts calls by pin status', () => {
+    const d = deriveSecurity([call('a', H('1'), 'match'), call('a', H('1'), 'match'), call('b', H('2'), 'mismatch')]);
+    expect(d.pins).toEqual([{ tool: 'echo', counts: { match: 2, mismatch: 1, unpinned: 0, unknown_tool: 0 } }]);
+    expect(d.any).toBe(true);
+  });
+
+  it('groups the latest hash by replica: 3 agree, 1 differs', () => {
+    const d = deriveSecurity([call('r1', H('1'), 'match'), call('r2', H('1'), 'match'), call('r3', H('1'), 'match'), call('r4', H('2'), 'mismatch'), call('r4', H('1'), 'match', 1_600_000_000_000)]);
+    const [row] = d.replicas;
+    expect(row?.disagree).toBe(true);
+    expect(row?.groups.map((g) => g.instances)).toEqual([['r1', 'r2', 'r3'], ['r4']]);
+  });
+
+  it('keeps the suspected rug pull and the pin age on a mismatch', () => {
+    const d = deriveSecurity([
+      span({
+        name: 'tools/call echo',
+        events: [{ name: 'mcp.tool.integrity.suspected_rug_pull', timeMs: 5, attributes: { 'gen_ai.tool.name': 'echo', 'mcp.tool.pinned_hash': H('1'), 'mcp.tool.observed_hash': H('2'), 'mcp.tool.integrity.error_category': 'validation', 'mcp.tool.pin_age_ms': 3_600_000 } }],
+      }),
+      span({ name: 'tools/list', events: [{ name: 'mcp.tool.integrity.pin_mismatch', timeMs: 4, attributes: { 'gen_ai.tool.name': 'echo', 'mcp.tool.integrity.expected_hash': H('1'), 'mcp.tool.integrity.actual_hash': H('2'), 'mcp.tool.pin_age_ms': 60_000 } }] }),
+    ]);
+    expect(d.rugPulls).toMatchObject([{ tool: 'echo', category: 'validation', pinAgeMs: 3_600_000 }]);
+    expect(d.integrity[0]?.pinAgeMs).toBe(60_000);
+  });
+
+  it('shows caller hashes as 12-character prefixes and content types without any text', () => {
+    const d = deriveSecurity([
+      span({ events: [{ name: 'mcp.audit.sensitive_call', attributes: { 'gen_ai.tool.name': 'echo', 'mcp.tool.outcome': 'success', 'mcp.caller.id_hash': 'f'.repeat(64) } }] }),
+      span({ attributes: { 'mcp.tool.content.types': ['email', 'suspicious_pattern'], 'mcp.tool.content.count': 3 } }),
+      span({ name: 'tools/list', events: [{ name: 'mcp.tool.description.flagged', attributes: { 'gen_ai.tool.name': 'echo', 'mcp.tool.content.types': ['suspicious_pattern'] } }] }),
+    ]);
+    expect(d.callers).toEqual([{ tool: 'echo', caller: 'f'.repeat(12), calls: 1 }]);
+    expect(d.content).toEqual([{ tool: 'echo', results: 1, matches: 3, types: ['email', 'suspicious_pattern'], descriptionFlags: 1 }]);
+  });
+});

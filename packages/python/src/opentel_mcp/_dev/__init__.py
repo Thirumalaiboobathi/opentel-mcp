@@ -107,7 +107,14 @@ def setup_dev_sdk(options: Options) -> DevSdk | None:
         from .otlp_json import OtlpJsonSpanExporter
         from .stderr import StderrSpanExporter
 
+        # ADR 035: Resource.create() runs the SDK's environment detector, so OTEL_RESOURCE_ATTRIBUTES (service.version,
+        # service.instance.id, ...) is respected; an explicit service_name wins. A random service.instance.id is added
+        # when none was given, as the JS port does, so replicas can be told apart.
         resource = Resource.create({"service.name": options.service_name or "unknown_service"})
+        if "service.instance.id" not in resource.attributes:
+            import uuid
+
+            resource = resource.merge(Resource({"service.instance.id": str(uuid.uuid4())}))
 
         tracer_provider = None
         if isinstance(trace.get_tracer_provider(), trace.ProxyTracerProvider):

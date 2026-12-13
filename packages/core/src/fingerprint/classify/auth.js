@@ -48,7 +48,7 @@ const MESSAGE_RE =
   /\bunauthorized\b|\bforbidden\b|\bauthenticat|\bnot authorized\b|\bpermissions? denied\b|\baccess denied\b|\binsufficient permissions?\b/i;
 
 /** @type {Classifier} */
-export default {
+const auth = {
   name: 'auth',
   match(err, _ctx) {
     if (KNOWN_STATUSES.has(err?.status) || KNOWN_STATUSES.has(err?.statusCode)) return 'auth';
@@ -65,3 +65,62 @@ export default {
     return null;
   },
 };
+
+export default auth;
+
+/**
+ * ADR 035: true when an error-like value looks like an authentication/authorization failure by the same rules as
+ * the `auth` classifier. The classifier order puts `validation` first, so "401 Unauthorized: invalid token" is
+ * categorized `validation`; the rug-pull composite uses this to refuse to fire on anything auth-shaped.
+ *
+ * @param {unknown} errLike - an Error, or `{ message }`.
+ * @returns {boolean}
+ */
+export function isAuthShaped(errLike) {
+  try {
+    return auth.match(/** @type {any} */ (errLike), /** @type {any} */ ({})) === 'auth';
+  } catch {
+    return false;
+  }
+}
+
+const GENUINE_VALIDATION_NAMES = new Set(['ZodError', 'ValidationError', 'JoiError', 'YupError']);
+const GENUINE_VALIDATION_STATUSES = new Set([400, 422]);
+const JSON_RPC_INVALID_PARAMS = -32602;
+
+/** `status`, `statusCode` and `response.status` of an error-like value; never throws. @param {any} e */
+function statusesOf(e) {
+  try {
+    return [e?.status, e?.statusCode, e?.response?.status];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * v0.19.0: `mcp.tool.auth_failures` counts a failure when
+ *   1. the classifier ranked it `auth`, or
+ *   2. it carries an explicit 401/403 (`status`, `statusCode` or `response.status`), whatever its category, or
+ *   3. it is auth-shaped AND not a genuine validation error.
+ * Genuine validation: a schema-validation class (`ZodError`, `ValidationError`, `JoiError`, `YupError`), a JSON-RPC
+ * invalid-params error (`code` -32602), or an explicit 400/422 status. The decision never looks at the category (the
+ * classifier ranks `validation` first, so "401 Unauthorized: invalid token" is ranked `validation` but is not one).
+ * Category and fingerprint are untouched. Called once per failure at each call site, so a failure counts at most once.
+ *
+ * @param {string | undefined} category
+ * @param {unknown} errLike
+ */
+export function isAuthFailure(category, errLike) {
+  if (category === 'auth') return true;
+  const e = /** @type {any} */ (errLike);
+  const statuses = statusesOf(e);
+  if (statuses.some((x) => KNOWN_STATUSES.has(x))) return true;
+  try {
+    if (typeof e?.name === 'string' && GENUINE_VALIDATION_NAMES.has(e.name)) return false;
+    if (e?.code === JSON_RPC_INVALID_PARAMS) return false;
+  } catch {
+    // fall through
+  }
+  if (statuses.some((x) => GENUINE_VALIDATION_STATUSES.has(x))) return false;
+  return isAuthShaped(errLike);
+}

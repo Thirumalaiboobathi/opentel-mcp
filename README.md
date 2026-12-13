@@ -24,7 +24,7 @@ The instrumentation is designed to record only derived signals, never tool argum
 nothing to the maintainer. Releases published by the [release workflow](.github/workflows/release.yml) carry npm
 provenance / PyPI attestations and a CycloneDX SBOM (check with `npm audit signatures`). That starts with
 `opentel-mcp` 0.18.1 and `opentel-mcp-ui` 0.4.1; earlier versions, including 0.18.0 and 0.4.0, were published manually
-and have no provenance.
+and have no provenance. Releases from `opentel-mcp` 0.19.0, `opentel-mcp-ui` 0.5.0 and PyPI `opentel-mcp` 0.3.0 onward are published manually and carry **no** provenance, attestations, SBOM or signature beyond the registries' own checksums, until the workflow is used again.
 
 - [Security documentation](docs/security/README.md): [threat model](docs/security/threat-model.md),
   [data handling](docs/security/data-handling.md), [vendor FAQ](docs/security/security-faq.md),

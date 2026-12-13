@@ -149,6 +149,8 @@ def _call_info_v1(req: Any, lowlevel: Any) -> CallInfo:
         info.request_id = lowlevel.request_context.request_id
     except Exception:
         info.request_id = None
+    with contextlib.suppress(Exception):
+        info.headers = lowlevel.request_context.request.headers  # a Starlette request over streamable HTTP
     return info
 
 
@@ -270,6 +272,8 @@ def _call_info_v2(ctx: Any, params: Any) -> CallInfo:
         info.meta = meta
     except Exception:
         pass
+    with contextlib.suppress(Exception):
+        info.headers = ctx.http.request.headers  # best effort: not verified against every mcp 2.x transport
     return info
 
 

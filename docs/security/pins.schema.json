@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Thirumalaiboobathi/opentel-mcp/blob/main/docs/security/pins.schema.json",
+  "title": "opentel-mcp tool pins file",
+  "description": "Version 1 of the pins file read by toolIntegrity.pinsFile (JS) and tool_integrity['pins_file'] (Python). Detection input only: opentel-mcp never blocks a call because of a pin.",
+  "type": "object",
+  "required": ["version", "pins"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": 1 },
+    "pins": {
+      "type": "object",
+      "maxProperties": 1000,
+      "propertyNames": { "minLength": 1 },
+      "additionalProperties": {
+        "oneOf": [
+          { "$ref": "#/$defs/hash" },
+          {
+            "type": "object",
+            "required": ["hash"],
+            "additionalProperties": false,
+            "properties": {
+              "hash": { "$ref": "#/$defs/hash" },
+              "pinnedAt": {
+                "description": "When the definition was reviewed and pinned. ISO-8601 with a Z or numeric offset (or a bare date, read as UTC).",
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}(T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,3})?)?(Z|[+-]\\d{2}:\\d{2}))?$"
+              },
+              "note": { "description": "Free text for humans, at most 256 characters kept.", "type": "string", "maxLength": 256 }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "hash": { "description": "sha256: followed by 64 lowercase hex digits of the canonical tool definition (docs/adr/029-tool-definition-integrity.md).", "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+  }
+}

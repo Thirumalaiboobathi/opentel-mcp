@@ -24,6 +24,12 @@ conformance/
     auth.json              failed call -> does mcp.tool.auth_failures increment (category == "auth")
     sensitive-tools.json   sensitiveTools patterns + tool names -> match / no match, compiled size
     integrity-tracker.json sequences of tools/list observations + pins -> edge-triggered findings, violations
+    call-time.json         pins + listings + calls (with a fixed clock) -> pin status, hashes, pin age, rug-pull
+    failure-kind.json      category / channel / auth-shape -> which failures may raise the rug-pull composite
+    caller-hash.json       salt + subject, JWT tokens, auth info -> mcp.caller.id_hash (contract v3)
+    content-types.json     text -> PII / suspicious_pattern types and counts (hits and near-misses)
+    content-scan.json      tool result + budget -> types, count, truncated
+    description-scan.json  tool definitions + options -> description-flagged events
     thrown.py.json         Python only: synthetic frames -> stack signature, fingerprint (hand-written)
   gen_thrown_py.py         writes cases/thrown.py.json
 ```
@@ -77,6 +83,7 @@ both. Never edit an `expect` by hand: if core is wrong, fix core. Python-only st
 * Thrown-error fingerprints and stack signatures can never equal JS ones (a Python traceback is not a V8
   stack); they are covered by `thrown.py.json` instead.
 * `error-recording.json` cases whose JS error has no `name` are `js`-only (a Python exception always has one).
+* `cases/tool-name.json` and `cases/auth-count.json` (ADR 039, core 0.19.0 / Python 0.3.0): untrusted tool names (sanitize, hash, placeholder, pre-listing cap) and the `auth_failures` rule (`auth` category OR auth-shaped). `patterns.json` → `toolNamePatterns` pins the two regex sources.
 * The core 0.18.0 security signals (clock skew, tool definition integrity, secret leak detection, auth failure
   counter, sensitive tool auditing; ADRs 027 amendment, 029 to 032) are **JS-only**. They are listed under
   `contract.json` → `jsOnly` (ADR 034), not in `metrics` or `span.attributes`, and

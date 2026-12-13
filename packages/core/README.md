@@ -1113,6 +1113,75 @@ signals (integrity changes and pin mismatches with hash prefixes, secret-shaped
 output, an auth-failure burst highlight, sensitive calls with outcomes, clock
 skew). It does not appear for older cores. See the UI README.
 
+## Integrity at call time, caller identity and content detection (v0.19.0)
+
+Detection only: nothing here blocks a call, and nothing records tool arguments or results. Designs:
+[ADR 035](../../docs/adr/035-call-time-integrity.md), [036](../../docs/adr/036-caller-identity-hash.md),
+[037](../../docs/adr/037-content-detection.md), [038](../../docs/adr/038-gateway-integration.md).
+
+### Call-time integrity (on whenever `toolIntegrity.enabled` is true)
+
+`tools/list` already hashes each definition. Now every `tools/call` span reads that cached hash (it never hashes per
+call):
+
+| Signal | Where | Meaning |
+|---|---|---|
+| `mcp.tool.definition_hash` | `tools/call` span | Hash of the definition last listed for this tool. |
+| `mcp.tool.pin_status` | `tools/call` span | `match`, `mismatch`, `unpinned`, or `unknown_tool` (a complete listing was seen and the name is not in it). Nothing is set before the first complete `tools/list`. |
+| `mcp.tool.integrity.unknown_name` | event | The called name is in neither the current listing nor the pins. |
+| `mcp.tool.call.error` | event, failed calls | `mcp.tool.pinned_hash` and `mcp.tool.observed_hash`, to join an error to an integrity change. |
+| `mcp.tool.pin_age_ms` | on `pin_mismatch` events | Age of the pin, when it has `pinnedAt`. |
+| `mcp.tool.integrity.suspected_rug_pull` | event | Fires only when a definition changed (or mismatched its pin) **and** the first call after that fails with a validation/argument error or an unknown-name error. Never for auth, timeout, network or upstream errors; one event per change. A heuristic, not a verdict. Needs fingerprinting on. |
+| `service.version`, `service.instance.id` | on every integrity event | From the resource this library creates in dev mode, else `OTEL_RESOURCE_ATTRIBUTES`. |
+
+Pins are `"sha256:..."` (as before) or `{ hash, pinnedAt?, note? }`, and can come from a versioned file:
+`toolIntegrity: { enabled: true, pinsFile: './tool-pins.json' }`. Format and JSON Schema:
+[docs/security/pins-format.md](../../docs/security/pins-format.md). Dev mode (`setupNodeSdk: true`) now builds its
+resource with the SDK's environment and service-instance-id detectors, so `OTEL_RESOURCE_ATTRIBUTES` is respected and
+each process gets a `service.instance.id`. Host, process and OS detectors are deliberately not enabled: they export
+host names and command lines.
+
+### Caller identity on audit events (`callerIdentity`, off by default)
+
+```js
+instrumentMcpServer(server, {
+  sensitiveTools: ['delete_*'],
+  callerIdentity: { enabled: true, salt: process.env.CALLER_SALT }, // source: 'jwt-sub' (default) | 'client-id' | (extra) => string
+});
+```
+
+`mcp.audit.sensitive_call` gains `mcp.caller.id_hash`, the lowercase hex SHA-256 of `salt + ":" + subject`. The
+subject is the `sub` of `authInfo.token` (decoded, **not verified**; your auth layer does that) or `authInfo.clientId`,
+or whatever your function returns. The token, the raw subject and other claims are never recorded. Without a salt the
+option refuses to enable and warns once. `hashCallerId(salt, subject)` is exported so you can look up a known user. A
+hash is a pseudonym: whoever has the salt can confirm a guess.
+
+### Report-only content detection (`contentDetection`, off by default)
+
+```js
+instrumentMcpServer(server, { contentDetection: { enabled: true } }); // pii, suspiciousInstructions, descriptions: true
+```
+
+Tool result text gets `mcp.tool.content.detected`, `.types` and `.count` (and `.scan_truncated`); a tool description
+(including parameter descriptions) flagged at `tools/list` time gets one `mcp.tool.description.flagged` event per
+definition. Types: `email`, `phone`, `card_number` (Luhn-valid, major-network prefix), `suspicious_pattern`
+(conservative instruction-like phrases such as "ignore previous instructions", `<IMPORTANT>`, hidden bidi/tag
+characters). Only types and counts are recorded, never matched text; `suspicious_pattern` is a signal, not a verdict;
+it never changes span status and never blocks. Pattern-based: it misses things and fires on look-alikes
+(an SSH `git@host.com` looks like an email).
+
+### Behind a gateway
+
+A `traceparent` arriving as an HTTP header (not only in `_meta`) now joins the caller's trace:
+[docs/integrations/agentgateway.md](../../docs/integrations/agentgateway.md).
+
+**Untrusted tool names (ADR 039).** A `tools/call` name the server never listed becomes `_unknown` in the span name,
+metric labels and events. `gen_ai.tool.name` and `mcp.tool.integrity.unknown_name` then carry a sanitized value (control
+characters removed, at most 64 characters) plus `mcp.tool.name_hash`, a SHA-256 prefix of the exact name. Listed names
+are unchanged.
+
+**`mcp.tool.auth_failures` can count more in 0.19.0.** It counts a failure when the classifier ranked it `auth`, or it carries an explicit `401`/`403` (`status`, `statusCode` or `response.status`) whatever its category, or it is auth-shaped and not a genuine validation error. Genuine validation means a schema-validation class (`ZodError`, `ValidationError`, `JoiError`, `YupError`), a JSON-RPC invalid-params error (`code` -32602), or an explicit `400`/`422` status. The category is not consulted, so a message-only `401 Unauthorized: invalid token` or a generic `Error("Forbidden: scope x is required")` counts, while a `ZodError` saying "access denied" and a `422` with auth-looking wording do not. The failure category and fingerprint are unchanged. Re-baseline any alert on this counter.
+
 ## Failure Fingerprinting (v0.4.0+)
 
 Groups logically identical failures under one stable identifier, even

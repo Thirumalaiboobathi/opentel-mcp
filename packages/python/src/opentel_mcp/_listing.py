@@ -24,8 +24,10 @@ from opentelemetry import trace
 from opentelemetry.trace import Span, SpanKind, StatusCode, Tracer
 
 from . import _contract as c
+from ._content import DescriptionScanner
 from ._integrity import ToolIntegrityObserver
 from ._recording import ErrorRecordingConfig, RecordingState, record_thrown_exception
+from ._toolname import ToolNameRegistry
 from ._wire import unwrap
 
 logger = logging.getLogger("opentel_mcp")
@@ -70,16 +72,27 @@ class ToolsListRecorder:
     def __init__(
         self,
         tracer: Tracer,
-        observer: ToolIntegrityObserver,
+        observer: ToolIntegrityObserver | None,
         error_recording: ErrorRecordingConfig,
         state: RecordingState,
+        descriptions: DescriptionScanner | None = None,
+        names: ToolNameRegistry | None = None,
     ) -> None:
         self._tracer = tracer
         self.observer = observer
+        self._descriptions = descriptions  # ADR 037
+        self._names = names  # ADR 039
         self._error_recording = error_recording
         self._state = state
 
     async def run(self, call: Callable[[], Awaitable[Any]], info: ListInfo) -> Any:
+        if self.observer is None and self._descriptions is None:
+            # ADR 039: names only. No span, no behavior change; the response is returned untouched.
+            result = await call()
+            if self._names is not None:
+                with contextlib.suppress(Exception):
+                    self._names.observe_listing(result_listing(result)[0])
+            return result
         span: Span = trace.INVALID_SPAN
         token: object | None = None
         owned = False
@@ -106,8 +119,13 @@ class ToolsListRecorder:
             raise
         try:
             tools, has_next = result_listing(result)
+            if self._names is not None:
+                self._names.observe_listing(tools)
             complete = info.cursor is None and not has_next
-            self.observer.observe(tools, complete, span)
+            if self.observer is not None:
+                self.observer.observe(tools, complete, span)
+            if self._descriptions is not None:
+                self._descriptions.scan(tools, span)
             if owned:
                 span.set_status(StatusCode.OK)
         except Exception as exc:

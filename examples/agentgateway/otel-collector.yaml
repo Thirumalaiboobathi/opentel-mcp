@@ -1,0 +1,20 @@
+# Receives the gateway's OTLP/gRPC (4317) and the server's OTLP/HTTP (4318); writes spans to ./out/traces.jsonl
+# for verify.mjs and forwards them as OTLP/HTTP JSON to the opentel-mcp-ui dashboard (4319).
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+exporters:
+  file:
+    path: /out/traces.jsonl
+  otlphttp/ui:
+    endpoint: http://host.docker.internal:4319
+    encoding: json
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [file, otlphttp/ui]

@@ -129,8 +129,9 @@ export function markSensitive(span) {
  * @param {string} outcome - success | silent_failure | error
  * @param {number} durationMs
  * @param {string} [failureCategory]
+ * @param {Record<string, string>} [callerAttrs] - ADR 036: `mcp.caller.id_hash` when caller identity is on.
  */
-export function recordSensitiveAudit(span, toolName, outcome, durationMs, failureCategory) {
+export function recordSensitiveAudit(span, toolName, outcome, durationMs, failureCategory, callerAttrs) {
   try {
     /** @type {Record<string, string | number>} */
     const attributes = {
@@ -139,6 +140,7 @@ export function recordSensitiveAudit(span, toolName, outcome, durationMs, failur
       [ATTR_MCP_TOOL_DURATION_MS]: Math.round(durationMs * 1000) / 1000,
     };
     if (failureCategory) attributes[ATTRIBUTE_KEYS.CATEGORY] = failureCategory;
+    if (callerAttrs) Object.assign(attributes, callerAttrs);
     span.addEvent(SPAN_EVENT_NAME_AUDIT_SENSITIVE_CALL, attributes);
   } catch {
     // never throw into the tool-call path

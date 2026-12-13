@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from opentel_mcp import _classify, _normalize, _secrets
+from opentel_mcp import _classify, _content, _normalize, _secrets
 from tests.conftest import load_conformance
 
 
@@ -27,6 +27,17 @@ def test_secret_steps_match_core() -> None:
     assert [s["type"] for s in patterns["secretSteps"]] == list(_secrets.SECRET_STEP_TYPES)
     assert set(_secrets.SECRET_STEP_TYPES) == set(
         load_conformance("contract.json")["security"]["secretTypes"]
+    )
+
+
+def test_content_patterns_match_core() -> None:
+    js = load_conformance("patterns.json")["contentPatterns"]
+    assert len(js) == len(_content.CONTENT_PATTERN_SOURCES)
+    for j, (kind, source, flags) in zip(js, _content.CONTENT_PATTERN_SOURCES, strict=True):
+        assert (j["type"], j["source"]) == (kind, source)
+        assert _flags(flags) == _flags(j["flags"])
+    assert sorted({j["type"] for j in js}) == sorted(
+        load_conformance("contract.json")["security"]["contentDetection"]["types"]
     )
 
 

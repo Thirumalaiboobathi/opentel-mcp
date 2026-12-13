@@ -87,7 +87,25 @@ function isPlainObject(value) {
  *   `context.active()`. Exposed as a parameter for testability.
  * @returns {import('@opentelemetry/api').Context}
  */
-export function extractTraceContext(meta, baseContext = context.active()) {
+export function extractTraceContext(meta, baseContext = context.active(), httpHeaders = undefined) {
+  const fromMeta = extractFromCarrier(meta, baseContext);
+  if (fromMeta !== baseContext || httpHeaders === undefined) return fromMeta;
+  // ADR 038: a gateway may forward trace context as HTTP headers instead of `_meta`. `_meta` wins when valid.
+  try {
+    const carrier = {};
+    for (const key of ['traceparent', 'tracestate']) {
+      const v = typeof httpHeaders?.get === 'function' ? httpHeaders.get(key) : httpHeaders?.[key];
+      const one = Array.isArray(v) ? v[0] : v;
+      if (typeof one === 'string') carrier[key] = one;
+    }
+    return extractFromCarrier(carrier, baseContext);
+  } catch {
+    return baseContext;
+  }
+}
+
+/** @param {unknown} meta @param {import('@opentelemetry/api').Context} baseContext */
+function extractFromCarrier(meta, baseContext) {
   try {
     if (!isPlainObject(meta)) return baseContext;
     if (typeof meta.traceparent !== 'string') return baseContext;

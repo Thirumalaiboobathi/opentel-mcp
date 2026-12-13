@@ -22,14 +22,18 @@ from opentelemetry.propagate import extract
 from opentelemetry.trace import Span, SpanKind, StatusCode, Tracer
 
 from . import _contract as c
-from ._classify import classify_failure_channel
+from ._caller import auth_info_from_sdk, caller_attributes
+from ._classify import classify_failure_channel, is_auth_failure, is_auth_shaped
 from ._coerce import exception_code
 from ._compose import ATTR_CHANNEL, Fingerprint, compute_fingerprint
 from ._config import Options
+from ._content import apply_content_detection
+from ._integrity import CallView, ToolIntegrityObserver
 from ._leak import apply_secret_leak
 from ._metrics import MetricsRecorder
 from ._recording import RecordingState, record_thrown_exception, thrown_error_type
 from ._sensitive import mark_sensitive, record_sensitive_audit
+from ._toolname import NameIdentity, ToolNameRegistry
 from ._wire import is_tool_error, to_wire
 
 logger = logging.getLogger("opentel_mcp")
@@ -43,6 +47,7 @@ class CallInfo:
     argument_count: int = 0
     request_id: Any = None
     meta: Any = None
+    headers: Any = None  # ADR 038: the HTTP request headers, when the transport exposes them
 
 
 class CauseHolder:
@@ -97,6 +102,24 @@ def extract_parent_context(meta: Any) -> otel_context.Context | None:
         return None
 
 
+def extract_parent_context_from_headers(headers: Any) -> otel_context.Context | None:
+    """ADR 038: W3C trace context from HTTP request headers (a gateway may forward it there instead of ``_meta``)."""
+    try:
+        if headers is None:
+            return None
+        carrier: dict[str, str] = {}
+        for key in ("traceparent", "tracestate"):
+            value = headers.get(key)
+            if isinstance(value, str):
+                carrier[key] = value
+        if "traceparent" not in carrier:
+            return None
+        ctx = extract(carrier)
+        return ctx if trace.get_current_span(ctx).get_span_context().is_valid else None
+    except Exception:
+        return None
+
+
 def _channel_input_for_exception(exc: BaseException) -> Any:
     """A ``{code, message}`` shape for JSON-RPC style errors; anything else is simply 'unknown' (as in JS)."""
     try:
@@ -129,11 +152,15 @@ def _is_foreign_tools_call_span(span: Span) -> bool:
 
 
 class _Active:
-    __slots__ = ("owned", "sensitive", "span", "token", "tool_name")
+    __slots__ = ("caller", "ident", "owned", "raw_name", "sensitive", "span", "token", "tool_name", "view")
 
     def __init__(
         self, span: Span, token: object | None, owned: bool, tool_name: str | None, sensitive: bool = False
     ) -> None:
+        self.view: CallView | None = None  # ADR 035: the call-time integrity view
+        self.raw_name: str | None = None  # ADR 039: the exact client-sent name (never exported)
+        self.ident: NameIdentity | None = None
+        self.caller: dict[str, str] | None = None  # ADR 036: mcp.caller.id_hash
         self.span = span
         self.token = token
         self.owned = owned
@@ -161,6 +188,10 @@ class ToolCallRecorder:
         self.metrics = metrics_recorder
         self.span_mode = span_mode
         self.state = RecordingState()
+        #: ADR 035: set by ``instrument_mcp_server`` when ``tool_integrity`` is enabled.
+        self.integrity: ToolIntegrityObserver | None = None
+        #: ADR 039: names seen in tools/list responses (always on, independent of every opt-in feature).
+        self.names = ToolNameRegistry()
         self._warned: set[str] = set()
 
     # -- diagnostics ------------------------------------------------------------------------------------------
@@ -216,7 +247,9 @@ class ToolCallRecorder:
     # -- begin / end -----------------------------------------------------------------------------------------
 
     def _begin(self, info: CallInfo) -> _Active:
-        tool_name = info.tool_name if isinstance(info.tool_name, str) else None
+        raw_name = info.tool_name if isinstance(info.tool_name, str) else None
+        ident = self.names.resolve(raw_name)  # ADR 039: unlisted names collapse to a placeholder
+        tool_name: str | None = ident.name if isinstance(ident.name, str) else None
         current = trace.get_current_span()
         foreign = _is_foreign_tools_call_span(current)
 
@@ -234,7 +267,7 @@ class ToolCallRecorder:
 
         if owned:
             name = f"{c.MCP_METHOD_TOOLS_CALL} {tool_name}" if tool_name else c.MCP_METHOD_TOOLS_CALL
-            parent = extract_parent_context(info.meta)
+            parent = extract_parent_context(info.meta) or extract_parent_context_from_headers(info.headers)
             span = self.tracer.start_span(name, kind=SpanKind.SERVER, context=parent)
             try:
                 token = otel_context.attach(trace.set_span_in_context(span, parent))
@@ -247,35 +280,60 @@ class ToolCallRecorder:
         sensitive = False
         try:
             matcher = self.options.sensitive
-            sensitive = matcher is not None and tool_name is not None and matcher.matches(tool_name)
+            sensitive = matcher is not None and raw_name is not None and matcher.matches(raw_name)
         except Exception as exc:
             self._failed("sensitive", exc)
         active = _Active(span, token, owned, tool_name, sensitive)
+        active.raw_name, active.ident = raw_name, ident
         try:
             if owned:
-                self._set_initial_attributes(span, info, tool_name)
+                self._set_initial_attributes(span, info, ident)
             elif span.is_recording():
-                self._set_enrich_attributes(span, info, tool_name)
+                self._set_enrich_attributes(span, info, ident)
             if sensitive and span.is_recording():
                 mark_sensitive(span)  # known before the handler runs (ADR 032)
         except Exception as exc:
             self._failed("attributes", exc)
+        try:
+            if self.integrity is not None and raw_name is not None and tool_name is not None:
+                # ADR 035: read the hashes tools/list already cached; never hash here.
+                active.view = self.integrity.tracker.lookup(raw_name)
+                self.integrity.annotate_call(
+                    span,
+                    tool_name if ident.known else (ident.attr_name or ""),
+                    active.view,
+                    ident.name_hash,
+                )
+            if sensitive and self.options.caller_identity.enabled:
+                active.caller = caller_attributes(self.options.caller_identity, auth_info_from_sdk())
+        except Exception as exc:
+            self._failed("integrity", exc)
         self._metric(lambda m: m.record_call(tool_name))
         return active
 
     @staticmethod
-    def _set_initial_attributes(span: Span, info: CallInfo, tool_name: str | None) -> None:
+    def _set_tool_name(span: Span, ident: NameIdentity) -> None:
+        if ident.known:
+            if isinstance(ident.name, str):
+                span.set_attribute(c.ATTR_GEN_AI_TOOL_NAME, ident.name)
+        else:
+            span.set_attribute(c.ATTR_GEN_AI_TOOL_NAME, ident.attr_name or "")
+            span.set_attribute(c.ATTR_TOOL_NAME_HASH, ident.name_hash or "")
+
+    @staticmethod
+    def _set_initial_attributes(span: Span, info: CallInfo, ident: NameIdentity) -> None:
         span.set_attribute(c.ATTR_MCP_METHOD_NAME, c.MCP_METHOD_TOOLS_CALL)
         span.set_attribute(c.ATTR_GEN_AI_OPERATION_NAME, c.GEN_AI_OPERATION_EXECUTE_TOOL)
-        if tool_name is not None:
-            span.set_attribute(c.ATTR_GEN_AI_TOOL_NAME, tool_name)
+        ToolCallRecorder._set_tool_name(span, ident)
         span.set_attribute(c.ATTR_MCP_TOOL_ARGUMENT_COUNT, int(info.argument_count))
         if info.request_id is not None:
             span.set_attribute(c.ATTR_JSONRPC_REQUEST_ID, str(info.request_id))
 
     @staticmethod
-    def _set_enrich_attributes(span: Span, info: CallInfo, tool_name: str | None) -> None:
+    def _set_enrich_attributes(span: Span, info: CallInfo, ident: NameIdentity) -> None:
         # The SDK already set method, operation, tool name and request id; we add what it lacks.
+        if not ident.known:
+            ToolCallRecorder._set_tool_name(span, ident)  # replace the SDK's raw, client-sent name
         span.set_attribute(c.ATTR_MCP_TOOL_ARGUMENT_COUNT, int(info.argument_count))
 
     def _end(self, active: _Active) -> None:
@@ -302,7 +360,9 @@ class ToolCallRecorder:
         if not is_tool_error(result):
             if span.is_recording():
                 span.set_status(StatusCode.OK)
+            self._integrity_after(active, failed=False, category="", channel=None, auth_shaped=False)
             self._scan_for_secrets(active, result)
+            self._scan_for_content(active, result)
             self._metric(lambda m: m.record_duration(tool, duration_ms, c.OUTCOME_SUCCESS))
             self._audit(active, c.OUTCOME_SUCCESS, duration_ms)
             return
@@ -312,14 +372,25 @@ class ToolCallRecorder:
             span.set_attribute(c.ATTR_ERROR_TYPE, c.ERROR_TYPE_TOOL_ERROR)
             span.set_status(StatusCode.ERROR)
         self._scan_for_secrets(active, result)  # ADR 030: never touches the status set just above
+        self._scan_for_content(active, result)  # ADR 037
 
         category = ""
+        channel: str | None = None
+        auth_shaped = False
+        auth_counts = False
         cause = original_cause(holder.exc) if holder is not None else None
         if self.options.fingerprinting:
             subject: Any = cause if cause is not None else wire
             fp = compute_fingerprint(subject, tool_name=tool, origin=c.ORIGIN_TOOL_ERROR)
-            self._fingerprint_attributes(span, fp, classify_failure_channel(wire))
+            channel = classify_failure_channel(wire)
+            self._fingerprint_attributes(span, fp, channel)
             category = fp.category
+            auth_like: Any = cause if cause is not None else {"message": fp.normalized_message}
+            auth_shaped = is_auth_shaped(auth_like)
+            auth_counts = is_auth_failure(category, auth_like)
+        self._integrity_after(
+            active, failed=True, category=category, channel=channel, auth_shaped=auth_shaped
+        )
 
         if cause is not None and span.is_recording():
             # MCPServer 2.x converted a crash into a generic isError result: record the original through
@@ -328,7 +399,7 @@ class ToolCallRecorder:
             span.set_attribute(c.ATTR_ERROR_TYPE, c.ERROR_TYPE_TOOL_ERROR)
 
         self._metric(lambda m: m.record_silent_failure(tool, category))
-        self._record_auth_failure(tool, category)
+        self._record_auth_failure(tool, auth_counts)
         self._metric(lambda m: m.record_duration(tool, duration_ms, c.OUTCOME_SILENT_FAILURE, category))
         self._audit(active, c.OUTCOME_SILENT_FAILURE, duration_ms, category)
 
@@ -343,15 +414,20 @@ class ToolCallRecorder:
         # Enrich: the SDK records the exception, sets error.type and the status after we re-raise.
 
         category = ""
+        channel: str | None = None
         if self.options.fingerprinting:
             fp = compute_fingerprint(exc, tool_name=tool, origin=c.ORIGIN_THROWN)
-            self._fingerprint_attributes(
-                span, fp, classify_failure_channel(_channel_input_for_exception(exc))
-            )
+            channel = classify_failure_channel(_channel_input_for_exception(exc))
+            self._fingerprint_attributes(span, fp, channel)
             category = fp.category
+        thrown_auth_shaped = is_auth_shaped(exc)
+        thrown_auth_counts = is_auth_failure(category, exc)
+        self._integrity_after(
+            active, failed=True, category=category, channel=channel, auth_shaped=thrown_auth_shaped
+        )
 
         self._metric(lambda m: m.record_error(tool, error_type, category))
-        self._record_auth_failure(tool, category)
+        self._record_auth_failure(tool, thrown_auth_counts)
         self._metric(lambda m: m.record_duration(tool, duration_ms, c.OUTCOME_ERROR, category))
         self._audit(active, c.OUTCOME_ERROR, duration_ms, category)
 
@@ -366,14 +442,37 @@ class ToolCallRecorder:
             self.options.secret_leak,
         )
 
+    def _scan_for_content(self, active: _Active, result: Any) -> None:
+        if self.options.content_detection.enabled:
+            apply_content_detection(active.span, result, self.options.content_detection)
+
+    def _integrity_after(
+        self, active: _Active, *, failed: bool, category: str, channel: str | None, auth_shaped: bool
+    ) -> None:
+        """ADR 035: join a failure to the integrity evidence; the rug-pull composite on the first call after a change."""
+        if self.integrity is not None:
+            self.integrity.after_call(
+                active.span,
+                active.raw_name,
+                active.view,
+                failed=failed,
+                category=category,
+                channel=channel,
+                auth_shaped=auth_shaped,
+            )
+
     def _audit(self, active: _Active, outcome: str, duration_ms: float, category: str = "") -> None:
         """ADR 032: one ``mcp.audit.sensitive_call`` event, on every path, for a sensitive tool."""
         if active.sensitive and active.tool_name is not None and active.span.is_recording():
-            record_sensitive_audit(active.span, active.tool_name, outcome, duration_ms, category)
+            record_sensitive_audit(
+                active.span, active.tool_name, outcome, duration_ms, category, active.caller
+            )
 
-    def _record_auth_failure(self, tool: str | None, category: str) -> None:
-        """ADR 031: +1 per failed call (silent or thrown) classified ``auth``. Needs fingerprinting (no category otherwise)."""
-        if category == c.AUTH_FAILURE_CATEGORY:
+    def _record_auth_failure(self, tool: str | None, counts: bool) -> None:
+        """ADR 031 / v0.19.0: +1 per failed call (silent or thrown) classified ``auth`` OR auth-shaped. Needs fingerprinting."""
+        if not self.options.fingerprinting:
+            return
+        if counts:
             self._metric(lambda m: m.record_auth_failure(tool))
 
     def _metric(self, fn: Callable[[MetricsRecorder], None]) -> None:

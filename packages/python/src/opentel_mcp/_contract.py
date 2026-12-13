@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Final
 
 # Bumped only when conformance/contract.json's contractVersion is (ADR 034 amendment); never by a core patch release.
-CONTRACT_VERSION: Final = 2
+CONTRACT_VERSION: Final = 3
 INSTRUMENTATION_SCOPE: Final = "opentel-mcp"
 
 # --- span names and attribute keys ---------------------------------------------
@@ -163,12 +163,58 @@ ATTR_INTEGRITY_ACTUAL_HASH: Final = "mcp.tool.integrity.actual_hash"
 ATTR_INTEGRITY_SEVERITY: Final = "mcp.tool.integrity.severity"
 INTEGRITY_SEVERITY_HIGH: Final = "high"
 
+# --- v0.19 (ADRs 035-037; contract version 3) ---------------------------------------------------------------------
+EVENT_INTEGRITY_UNKNOWN_NAME: Final = "mcp.tool.integrity.unknown_name"
+EVENT_INTEGRITY_SUSPECTED_RUG_PULL: Final = "mcp.tool.integrity.suspected_rug_pull"
+EVENT_TOOL_CALL_ERROR: Final = "mcp.tool.call.error"
+EVENT_DESCRIPTION_FLAGGED: Final = "mcp.tool.description.flagged"
+ATTR_TOOL_DEFINITION_HASH: Final = "mcp.tool.definition_hash"
+ATTR_TOOL_PIN_STATUS: Final = "mcp.tool.pin_status"
+ATTR_TOOL_PINNED_HASH: Final = "mcp.tool.pinned_hash"
+ATTR_TOOL_OBSERVED_HASH: Final = "mcp.tool.observed_hash"
+ATTR_TOOL_PIN_AGE_MS: Final = "mcp.tool.pin_age_ms"
+ATTR_TOOL_NAME_HASH: Final = "mcp.tool.name_hash"
+# ADR 039: untrusted (never listed) tool names
+UNKNOWN_TOOL_NAME: Final = "_unknown"
+MAX_TOOL_NAME_ATTR_LENGTH: Final = 64
+TOOL_NAME_HASH_LENGTH: Final = 16
+MAX_KNOWN_TOOL_NAMES: Final = 10000
+MAX_PRELISTING_NAMES: Final = 256
+ATTR_INTEGRITY_ERROR_CATEGORY: Final = "mcp.tool.integrity.error_category"
+ATTR_SERVICE_VERSION: Final = "service.version"
+ATTR_SERVICE_INSTANCE_ID: Final = "service.instance.id"
+ATTR_CALLER_ID_HASH: Final = "mcp.caller.id_hash"
+ATTR_CONTENT_DETECTED: Final = "mcp.tool.content.detected"
+ATTR_CONTENT_TYPES: Final = "mcp.tool.content.types"
+ATTR_CONTENT_COUNT: Final = "mcp.tool.content.count"
+ATTR_CONTENT_SCAN_TRUNCATED: Final = "mcp.tool.content.scan_truncated"
+PIN_STATUS_MATCH: Final = "match"
+PIN_STATUS_MISMATCH: Final = "mismatch"
+PIN_STATUS_UNPINNED: Final = "unpinned"
+PIN_STATUS_UNKNOWN_TOOL: Final = "unknown_tool"
+PIN_STATUSES: Final = (PIN_STATUS_MATCH, PIN_STATUS_MISMATCH, PIN_STATUS_UNPINNED, PIN_STATUS_UNKNOWN_TOOL)
+IDENTITY_ATTRIBUTES: Final = (ATTR_SERVICE_VERSION, ATTR_SERVICE_INSTANCE_ID)
+RUG_PULL_FAILURE_KINDS: Final = ("validation", "unknown_name")
+PINS_FILE_VERSION: Final = 1
+MAX_PIN_NOTE_LENGTH: Final = 256
+MAX_SUBJECT_LENGTH: Final = 512
+MAX_TOKEN_LENGTH: Final = 16_384
+MAX_SCANNED_DEFINITIONS: Final = 2000
+CONTENT_TYPES: Final = ("card_number", "email", "phone", "suspicious_pattern")
+
 SECURITY_SPAN_ATTRIBUTES: Final = (
     ATTR_MCP_TOOL_SENSITIVE,
     ATTR_SECRET_LEAK_DETECTED,
     ATTR_SECRET_LEAK_TYPES,
     ATTR_SECRET_LEAK_COUNT,
     ATTR_SECRET_LEAK_SCAN_TRUNCATED,
+    ATTR_TOOL_DEFINITION_HASH,
+    ATTR_TOOL_PIN_STATUS,
+    ATTR_CONTENT_DETECTED,
+    ATTR_CONTENT_TYPES,
+    ATTR_CONTENT_COUNT,
+    ATTR_CONTENT_SCAN_TRUNCATED,
+    ATTR_TOOL_NAME_HASH,
 )
 SECURITY_SPAN_EVENTS: Final = (
     {
@@ -178,6 +224,7 @@ SECURITY_SPAN_EVENTS: Final = (
             ATTR_MCP_TOOL_OUTCOME,
             ATTR_MCP_TOOL_DURATION_MS,
             "mcp.failure.category",
+            ATTR_CALLER_ID_HASH,
         ],
     },
     {
@@ -191,16 +238,39 @@ SECURITY_SPAN_EVENTS: Final = (
             ATTR_INTEGRITY_EXPECTED_HASH,
             ATTR_INTEGRITY_ACTUAL_HASH,
             ATTR_INTEGRITY_SEVERITY,
+            ATTR_TOOL_PIN_AGE_MS,
         ],
     },
     {"name": EVENT_INTEGRITY_ADDED, "attributes": [ATTR_GEN_AI_TOOL_NAME, ATTR_INTEGRITY_NEW_HASH]},
     {"name": EVENT_INTEGRITY_REMOVED, "attributes": [ATTR_GEN_AI_TOOL_NAME, ATTR_INTEGRITY_OLD_HASH]},
+    {"name": EVENT_INTEGRITY_UNKNOWN_NAME, "attributes": [ATTR_GEN_AI_TOOL_NAME, ATTR_TOOL_NAME_HASH]},
+    {
+        "name": EVENT_INTEGRITY_SUSPECTED_RUG_PULL,
+        "attributes": [
+            ATTR_GEN_AI_TOOL_NAME,
+            ATTR_TOOL_PINNED_HASH,
+            ATTR_TOOL_OBSERVED_HASH,
+            ATTR_INTEGRITY_ERROR_CATEGORY,
+            ATTR_INTEGRITY_SEVERITY,
+            ATTR_TOOL_PIN_AGE_MS,
+        ],
+    },
+    {
+        "name": EVENT_TOOL_CALL_ERROR,
+        "attributes": [ATTR_GEN_AI_TOOL_NAME, ATTR_TOOL_PINNED_HASH, ATTR_TOOL_OBSERVED_HASH],
+    },
+    {
+        "name": EVENT_DESCRIPTION_FLAGGED,
+        "attributes": [ATTR_GEN_AI_TOOL_NAME, ATTR_CONTENT_TYPES, ATTR_CONTENT_COUNT],
+    },
 )
 #: JS option name -> Python keyword (ADR 028: snake_case).
 SECURITY_OPTIONS: Final = {
     "sensitiveTools": "sensitive_tools",
     "secretLeakDetection": "secret_leak_detection",
     "toolIntegrity": "tool_integrity",
+    "callerIdentity": "caller_identity",
+    "contentDetection": "content_detection",
 }
 AUTH_FAILURE_CATEGORY: Final = "auth"
 SECRET_TYPES: Final = (
